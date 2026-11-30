@@ -1,4 +1,5 @@
 import json
+import threading
 import traceback
 import shutil
 from pathlib import Path
@@ -158,6 +159,10 @@ class PipelineWorker(QThread):
             self.error.emit(f"{str(e)}\n{traceback.format_exc()}")
 
 
+class _ParsingCanceled(Exception):
+    """Internal control-flow exception to unwind parsing immediately."""
+
+
 class StoParserWorker(QThread):
     progress = pyqtSignal(int)
     status = pyqtSignal(str)
@@ -170,13 +175,21 @@ class StoParserWorker(QThread):
             self.file_paths = [file_paths]
         else:
             self.file_paths = list(file_paths)
-        self._is_canceled = False
+        self._cancel_event = threading.Event()
 
     def cancel(self):
-        self._is_canceled = True
+        self._cancel_event.set()
+
+    def is_canceled(self) -> bool:
+        return self._cancel_event.is_set()
+
+    def _check_canceled(self):
+        if self._cancel_event.is_set():
+            raise _ParsingCanceled("STO parsing canceled by user.")
 
     def filter_dataframe(self, df):
         """Truncate data to at most the most current 15-day window, bounded from 08:00 to 08:00."""
+        self._check_canceled()
         if df.empty or 'datetime' not in df.columns:
             return df
 
@@ -210,6 +223,8 @@ class StoParserWorker(QThread):
             print(msg)
             return pd.DataFrame(columns=df.columns)
 
+        self._check_canceled()
+
         # 6. Apply filter
         df_filtered = df[(df['datetime'] >= filter_start) & (df['datetime'] <= filter_end)].copy()
         df_filtered = df_filtered.reset_index(drop=True)
@@ -229,9 +244,7 @@ class StoParserWorker(QThread):
             num_files = len(self.file_paths)
 
             for idx, fpath in enumerate(self.file_paths):
-                if self._is_canceled:
-                    self.error.emit("STO parsing canceled by user.")
-                    return
+                self._check_canceled()
 
                 fname = Path(fpath).name
                 self.status.emit(f"Loading file {idx + 1} of {num_files}: {fname}")
@@ -240,13 +253,23 @@ class StoParserWorker(QThread):
                 self.progress.emit(start_pct)
 
                 def file_progress_cb(file_pct):
+                    self._check_canceled()
                     overall_pct = int(((idx + (file_pct / 100.0)) / num_files) * 100)
                     self.progress.emit(overall_pct)
 
                 try:
-                    df = parse_sto_file(fpath, progress_callback=file_progress_cb)
+                    df = parse_sto_file(
+                        fpath,
+                        progress_callback=file_progress_cb,
+                        is_canceled=self.is_canceled,
+                    )
                 except TypeError:
-                    df = parse_sto_file(fpath)
+                    try:
+                        df = parse_sto_file(fpath, progress_callback=file_progress_cb)
+                    except TypeError:
+                        df = parse_sto_file(fpath)
+
+                self._check_canceled()
 
                 if df is not None and not df.empty:
                     parsed_dfs.append(df)
@@ -254,24 +277,32 @@ class StoParserWorker(QThread):
                 end_pct = int(((idx + 1) / num_files) * 100)
                 self.progress.emit(end_pct)
 
+            self._check_canceled()
+
             if not parsed_dfs:
                 self.finished.emit(pd.DataFrame())
                 return
 
             # Merge all parsed dataframes
             combined_df = pd.concat(parsed_dfs, ignore_index=True)
+            self._check_canceled()
 
             if 'vcdu' in combined_df.columns:
                 combined_df = combined_df.sort_values(by='vcdu')
                 combined_df = combined_df.drop_duplicates(subset=['vcdu'])
                 combined_df = combined_df.reset_index(drop=True)
 
+            self._check_canceled()
+
             # Filter to clean 08:00 to 08:00 time ranges
             if len(combined_df) > 0:
                 combined_df = self.filter_dataframe(combined_df)
 
+            self._check_canceled()
             self.finished.emit(combined_df)
 
+        except _ParsingCanceled:
+            self.error.emit("STO parsing canceled by user.")
         except Exception as e:
             self.error.emit(f"{e}\n{traceback.format_exc()}")
 

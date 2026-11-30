@@ -17,7 +17,7 @@ def nrt_keep_data(item):
         return True
 
     try:
-        np.float32(item)
+        np.float64(item)
         return True
     except ValueError:
         return False
@@ -75,7 +75,7 @@ def parse_nrt_file(filepath):
                     'num_us_frac': int(parts[4]),
                     'dss_id': int(parts[5]),
                     'bit_rate_code': int(parts[6]),
-                    'measured_bit_rate': np.float32(parts[7])
+                    'measured_bit_rate': np.float64(parts[7])
                 })
             except (IndexError, ValueError):
                 continue
@@ -128,7 +128,7 @@ def parse_sto_file(filepath, progress_callback=None):
                     'num_us_frac': int(parts[4]),
                     'dss_id': int(parts[5]),
                     'bit_rate_code': int(parts[6]),
-                    'measured_bit_rate': np.float32(parts[7])
+                    'measured_bit_rate': np.float64(parts[7])
                 })
             except (IndexError, ValueError):
                 continue
