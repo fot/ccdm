@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from email.message import EmailMessage
 
-from PyQt6.QtWidgets import (QAbstractItemView, QMainWindow, QWidget, QVBoxLayout,
+from PyQt6.QtWidgets import (QAbstractItemView, QInputDialog, QMainWindow, QWidget, QVBoxLayout,
                              QHBoxLayout, QPushButton, QLabel, QListWidget,
                              QFileDialog, QTextEdit, QMessageBox, QCheckBox,
                              QLineEdit, QGroupBox, QProgressDialog)
@@ -17,7 +17,7 @@ from PyQt6.QtCore import Qt
 
 # Local Imports
 from workers import (ConsoleStream, SFTPWorker, PipelineWorker, StoParserWorker,
-                     BatchOutputsWorker, ExportCSVWorker)
+                     BatchOutputsWorker, ExportCSVWorker, MaudeQueryWorker)
 from data_parsing import parse_sto_contacts
 from dialogs import (SFTPConfigDialog, JsonViewerDialog, MaudeDialog,
                      BinaryExportDialog, ErpSourceDialog, DataSourceDialog,
@@ -27,7 +27,7 @@ from binary_convert import convert_dis_file, convert_dat_file
 from reports import (generate_trending_report, generate_correlation_report,
                      get_correlation_report_title, update_html_table,
                      draft_correlation_email)
-from plots import generate_residual_plot
+from plots import generate_clock_trending_plots, generate_residual_plot
 from misc import get_incremented_clkhst_name, SFTP_CONFIG_PATH
 
 
@@ -55,6 +55,7 @@ class ClockDriftApp(QMainWindow):
         self.base_out_dir = "//noodle/fot/engineering/ccdm/Clock_Timing/Clock Correlation Output"
         self.out_dir = ""
         self.output_buttons = []
+        self.output_actions = []
         self.legacy_mode = False
 
         self.console_stream = ConsoleStream()
@@ -81,10 +82,45 @@ class ClockDriftApp(QMainWindow):
         action_exit.triggered.connect(self.close)
         file_menu.addAction(action_exit)
 
+        runbar = menubar.addMenu("Run")
+
+        self.action_binaries = QAction("Export Binary Files (.dis/.dat)", self)
+        self.action_binaries.triggered.connect(self.export_binaries)
+
+        self.action_trend = QAction("Trending Report (.xlsx)", self)
+        self.action_trend.triggered.connect(self.generate_trending)
+
+        self.action_corr = QAction("Correlation Report (.txt)", self)
+        self.action_corr.triggered.connect(self.generate_correlation)
+
+        self.action_plot = QAction("Residual Plot (.png/.html)", self)
+        self.action_plot.triggered.connect(self.generate_plot)
+
+        self.action_html_table = QAction("HTML Table", self)
+        self.action_html_table.triggered.connect(self.update_html_record_table)
+
+        self.action_maude_update = QAction("Update MAUDE Refdata", self)
+        self.action_maude_update.triggered.connect(self.maude_ref_update)
+
+        self.action_csv = QAction("Data Export (.csv)", self)
+        self.action_csv.triggered.connect(self.export_csv)
+
+        self.action_trending_plot = QAction("Generate Trending Plots", self)
+        self.action_trending_plot.triggered.connect(self.generate_trending_plots)
+
+        self.output_actions = [
+            self.action_binaries, self.action_trend, self.action_corr,
+            self.action_plot, self.action_html_table, self.action_maude_update,
+            self.action_csv, self.action_trending_plot]
+
+        for act in self.output_actions:
+            act.setEnabled(False)
+            runbar.addAction(act)
+
         settings_menu = menubar.addMenu("Settings")
         action_sftp_settings = QAction("SFTP Configuration", self)
         action_sftp_settings.triggered.connect(self.open_sftp_settings)
-        action_svn_settings  = QAction("SVN Configuration", self)
+        action_svn_settings = QAction("SVN Configuration", self)
         action_svn_settings.triggered.connect(self.open_svn_settings)
         settings_menu.addAction(action_sftp_settings)
         settings_menu.addAction(action_svn_settings)
@@ -175,37 +211,6 @@ class ClockDriftApp(QMainWindow):
         out_dir_layout.addWidget(self.btn_out_dir)
         output_main_layout.addLayout(out_dir_layout)
 
-        # Individual Outputs Row
-        output_row1 = QHBoxLayout()
-        self.btn_binaries = QPushButton("Export Binary Files (.dis/.dat)")
-        self.btn_binaries.clicked.connect(self.export_binaries)
-
-        self.btn_trend = QPushButton("Trending Report (.xlsx)")
-        self.btn_trend.clicked.connect(self.generate_trending)
-
-        self.btn_corr = QPushButton("Correlation Report (.txt)")
-        self.btn_corr.clicked.connect(self.generate_correlation)
-
-        self.btn_plot = QPushButton("Residual Plot (.png/.html)")
-        self.btn_plot.clicked.connect(self.generate_plot)
-
-        self.btn_html_table = QPushButton("HTML Table")
-        self.btn_html_table.clicked.connect(self.update_html_record_table)
-
-        self.btn_maude_update = QPushButton("Update MAUDE Refdata")
-        self.btn_maude_update.clicked.connect(self.maude_ref_update)
-
-        self.btn_csv = QPushButton("Data Export (.csv)")
-        self.btn_csv.clicked.connect(self.export_csv)
-
-        output_row1.addWidget(self.btn_binaries)
-        output_row1.addWidget(self.btn_trend)
-        output_row1.addWidget(self.btn_corr)
-        output_row1.addWidget(self.btn_plot)
-        output_row1.addWidget(self.btn_html_table)
-        output_row1.addWidget(self.btn_maude_update)
-        output_row1.addWidget(self.btn_csv)
-
         # Batch Run Row
         output_row2 = QHBoxLayout()
         self.btn_run_all = QPushButton("Run All Reports (Exclude CSV)")
@@ -222,15 +227,11 @@ class ClockDriftApp(QMainWindow):
         output_row2.addWidget(self.btn_run_all)
         output_row2.addWidget(self.btn_email)
 
-        output_main_layout.addLayout(output_row1)
         output_main_layout.addLayout(output_row2)
         self.output_group.setLayout(output_main_layout)
 
         # Add to button list so it toggles on/off correctly
-        self.output_buttons = [self.btn_binaries, self.btn_trend, self.btn_corr,
-                               self.btn_plot, self.btn_html_table, self.btn_csv,
-                               self.btn_maude_update,
-                               self.btn_run_all, self.btn_out_dir, self.btn_email]
+        self.output_buttons = [self.btn_run_all, self.btn_out_dir, self.btn_email]
 
         for btn in self.output_buttons:
             btn.setEnabled(False)
@@ -248,7 +249,7 @@ class ClockDriftApp(QMainWindow):
     def check_ready_state(self):
         has_erp = self.erp_file is not None
         has_data = len(self.nrt_files) > 0 or self.maude_range is not None or self.telemetry_df is not None
-        
+
         if has_erp and has_data:
             self.btn_run.setEnabled(True)
         else:
@@ -257,16 +258,22 @@ class ClockDriftApp(QMainWindow):
     def check_output_ready_state(self):
         if self.nrt_df is not None and (self.out_dir == ""):
             self.btn_out_dir.setEnabled(True)
+            for act in self.output_actions:
+                act.setEnabled(False)
         elif self.nrt_df is not None and (self.out_dir != ""):
             for btn in self.output_buttons:
                 btn.setEnabled(True)
+            for act in self.output_actions:
+                act.setEnabled(True)
         else:
             for btn in self.output_buttons:
                 btn.setEnabled(False)
+            for act in self.output_actions:
+                act.setEnabled(False)
 
     def toggle_legacy_mode(self):
         self.legacy_mode = self.chk_legacy.isChecked()
-        
+
     def open_sftp_settings(self):
         dialog = SFTPConfigDialog(self)
         dialog.exec()
@@ -413,13 +420,86 @@ class ClockDriftApp(QMainWindow):
         dialog = MaudeDialog(self)
         if dialog.exec():
             start_dt, end_dt = dialog.get_date_range()
+
             if start_dt >= end_dt:
-                QMessageBox.warning(self, "Invalid Range", "Start time must be before End time.")
+                QMessageBox.warning(self, "Invalid Range", "Start date must be before or equal to End date.")
                 return
+
+            # Store the requested range
             self.maude_range = (start_dt, end_dt)
-            maude_str = f"MAUDE Query: {start_dt.toString('yyyy-MM-dd HH:mm:ss')} to {end_dt.toString('yyyy-MM-dd HH:mm:ss')}"
-            self.list_nrt_files.addItem(maude_str)
-            print(f"[UI] {maude_str} queued for extraction.")
+
+            maude_str = f"MAUDE Query: {start_dt.strftime('%m/%d/%Y (%Y:%j)')} to {end_dt.strftime('%m/%d/%Y (%Y:%j)')}"
+            print(f"[UI] Initiating background MAUDE query: {maude_str}")
+
+            # Spawn an indeterminate progress dialog (min 0, max 0 creates a back-and-forth spinner)
+            self.maude_progress = QProgressDialog("Connecting to MAUDE...", "Cancel", 0, 0, self)
+            self.maude_progress.setWindowTitle("Fetching Telemetry")
+            self.maude_progress.setWindowModality(Qt.WindowModality.WindowModal)
+            self.maude_progress.setAutoClose(False)
+            self.maude_progress.setAutoReset(False)
+            self.maude_progress.show()
+
+            # Spin up the background worker
+            self.maude_worker = MaudeQueryWorker(start_dt, end_dt)
+            self.maude_worker.status.connect(self.maude_progress.setLabelText)
+            self.maude_worker.finished.connect(self.on_maude_finished)
+            self.maude_worker.error.connect(self.on_maude_error)
+
+            # Allow user to break out of the fetch
+            self.maude_progress.canceled.connect(self.maude_worker.cancel)
+
+            self.maude_worker.start()
+
+    def on_maude_error(self, err_msg):
+        """Handle exceptions thrown during the MAUDE request."""
+        self.maude_progress.close()
+        print(f"[ERROR] {err_msg}")
+        QMessageBox.critical(self, "MAUDE Error", err_msg)
+
+    def on_maude_finished(self, maude_df):
+        """Callback when the MAUDE thread completes successfully."""
+        self.maude_progress.close()
+
+        if maude_df.empty:
+            QMessageBox.information(self, "No Data", "No data returned from MAUDE.")
+            return
+
+        # 1. Parse supports identically to STO files
+        supports = parse_sto_contacts(maude_df, time_col='datetime')
+
+        if not supports:
+            QMessageBox.information(self, "No Contacts", "No physical supports >= 2.0 minutes were found in MAUDE data.")
+            return
+
+        data_year = maude_df['datetime'].min().strftime("%Y")
+        history_file = Path(self.base_out_dir) / data_year / "contact_history.json"
+
+        # 2. Launch the STO Dialog using the MAUDE data
+        dialog = StoContactSelectionDialog(supports, history_file, self)
+
+        if dialog.exec():
+            combined_mask = pd.Series(False, index=maude_df.index)
+            num_extracts = len(dialog.selected_windows)
+            display_strs = [f"MAUDE Extracts ({num_extracts}):"]
+
+            # Filter data to only include the selected windows
+            for w_start, w_end in dialog.selected_windows:
+                combined_mask |= (maude_df['datetime'] >= w_start) & (maude_df['datetime'] < w_end)
+                display_strs.append(f"{w_start.strftime('%Y:%j %H:%M')} to {w_end.strftime('%H:%M')}")
+
+            self.telemetry_df = maude_df.loc[combined_mask].copy()
+
+            # Clean up transient support metadata
+            if 'time_diff' in self.telemetry_df.columns:
+                self.telemetry_df = self.telemetry_df.drop(columns=['time_diff', 'support_id'])
+
+            # 3. Post summary to the UI queue list
+            summary_str = "\n".join(display_strs)
+            if summary_str not in self.nrt_files:
+                self.nrt_files.append(summary_str)
+                self.list_nrt_files.addItem(summary_str)
+
+            print(f"[UI] {num_extracts} MAUDE support(s) queued for processing.")
             self.check_ready_state()
 
     def open_sto_parser(self):
@@ -532,6 +612,8 @@ class ClockDriftApp(QMainWindow):
 
         for btn in self.output_buttons:
             btn.setEnabled(False)
+        for act in self.output_actions:
+            act.setEnabled(False)
 
         print("[UI] Initializing Clock Correlation.")
         if self.legacy_mode:
@@ -595,6 +677,85 @@ class ClockDriftApp(QMainWindow):
 
             except Exception as e:
                 print(f"[ERROR] Binary export failed: {e}\n{traceback.format_exc()}")
+
+    def _confirm_action(self, title: str, text: str, confirm_label: str = "Yes", cancel_label: str = "No") -> bool:
+        box = QMessageBox(self)
+        box.setWindowTitle(title)
+        box.setText(text)
+        confirm_btn = box.addButton(confirm_label, QMessageBox.ButtonRole.AcceptRole)
+        cancel_btn = box.addButton(cancel_label, QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(cancel_btn)
+        box.exec()
+        return box.clickedButton() == confirm_btn
+
+    def _prompt_biannual_range(self) -> tuple[str, str] | None:
+        start_str, ok_start = QInputDialog.getText(
+            self,
+            "Biannual Plot Start",
+            "Enter biannual period start (yyyy:ddd):",
+        )
+        if not ok_start or not start_str.strip():
+            return None
+
+        end_str, ok_end = QInputDialog.getText(
+            self,
+            "Biannual Plot End",
+            "Enter biannual period end (yyyy:ddd):",
+        )
+        if not ok_end or not end_str.strip():
+            return None
+
+        start_clean = start_str.strip()
+        end_clean = end_str.strip()
+        try:
+            datetime.strptime(start_clean, "%Y:%j")
+            datetime.strptime(end_clean, "%Y:%j")
+        except ValueError:
+            QMessageBox.warning(
+                self,
+                "Invalid Date Format",
+                "Dates must be in 'yyyy:ddd' format (for example, '2026:001').",
+            )
+            return None
+
+        return start_clean, end_clean
+
+    def generate_trending_plots(self):
+        """Generates the Mission/Year trending plots and optional biannual/browser outputs."""
+        try:
+            should_generate = self._confirm_action(
+                "Confirm Trending Plot Generation",
+                "Generate trending plots for the current dataset?",
+                confirm_label="Generate",
+                cancel_label="Cancel",
+            )
+            if not should_generate:
+                print("[UI] Trending plot generation canceled.")
+                return
+
+            open_in_browser = self._confirm_action(
+                "Open in Browser",
+                "Open the generated plot in a web browser?",
+                confirm_label="Open",
+                cancel_label="Skip",
+            )
+
+            biannual_range: tuple[str, str] | None = None
+            want_biannual = self._confirm_action(
+                "Biannual Plot",
+                "Generate a biannual plot as well?",
+                confirm_label="Generate",
+                cancel_label="Skip",
+            )
+            if want_biannual:
+                biannual_range = self._prompt_biannual_range()
+
+            biannual_start = biannual_range[0] if biannual_range else None
+            biannual_end = biannual_range[1] if biannual_range else None
+
+            generate_clock_trending_plots(biannual_start=biannual_start, biannual_end=biannual_end, open_in_browser=open_in_browser)
+        except Exception as e:
+            print(f"[ERROR] Trending Plot update failed: {e}\n{traceback.format_exc()}")
 
     def draft_email(self):
         """Generates email text, locates the plot, displays the preview, and saves an .eml file."""
@@ -725,7 +886,20 @@ class ClockDriftApp(QMainWindow):
         try:
             now = datetime.now(timezone.utc)
             inputpath = Path("//noodle/fot/users/rhoover/Clock Tool Development Files")
-            update_html_table(self.nrt_df, inputpath / f"Clock_Correlation{now.strftime('%Y')}.htm")
+            target_file = inputpath / f"Clock_Correlation{now.strftime('%Y')}.htm"
+
+            reply = QMessageBox.question(
+                self,
+                "Confirm HTML Table Update",
+                f"Update the HTML record table with current correlation results?\n\nTarget file: \n{target_file}",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+
+            update_html_table(self.nrt_df, target_file)
             print(f"[UI] HTML Table successfully updated.")
         except Exception as e:
             print(f"[ERROR] HTML table update failed: {e}\n{traceback.format_exc()}")
@@ -753,6 +927,8 @@ class ClockDriftApp(QMainWindow):
 
         for btn in self.output_buttons:
             btn.setEnabled(False)
+        for act in self.output_actions:
+            act.setEnabled(False)
 
         print(f"[UI] Initiating background batch output generation to {Path(self.out_dir)}.")
 
@@ -824,7 +1000,7 @@ class ClockDriftApp(QMainWindow):
     def on_csv_error(self, err_msg):
         if hasattr(self, 'csv_progress_dialog'):
             self.csv_progress_dialog.close()
-        
+
         if "canceled by user" in err_msg:
             print("[UI] CSV Export canceled.")
         else:
