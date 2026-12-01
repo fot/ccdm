@@ -1,34 +1,73 @@
-import sys
 import json
-import shutil
 import mimetypes
+import shutil
+import sys
 import traceback
-import pandas as pd
 from datetime import datetime, timezone
-from pathlib import Path
 from email.message import EmailMessage
+from pathlib import Path
 
-from PyQt6.QtWidgets import (QAbstractItemView, QInputDialog, QMainWindow, QWidget, QVBoxLayout,
-                             QHBoxLayout, QPushButton, QLabel, QListWidget,
-                             QFileDialog, QTextEdit, QMessageBox, QCheckBox,
-                             QLineEdit, QGroupBox, QProgressDialog)
-from PyQt6.QtGui import QAction, QTextCursor, QIcon
+import pandas as pd
 from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QAction, QIcon, QTextCursor
+from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
+    QFileDialog,
+    QGroupBox,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QListWidget,
+    QMainWindow,
+    QMessageBox,
+    QProgressDialog,
+    QPushButton,
+    QTextEdit,
+    QVBoxLayout,
+    QWidget,
+)
 
 # Local Imports
-from workers import (ConsoleStream, SFTPWorker, PipelineWorker, StoParserWorker,
-                     BatchOutputsWorker, ExportCSVWorker, MaudeQueryWorker)
+from binary_convert import convert_dat_file, convert_dis_file
 from data_parsing import parse_sto_contacts
-from dialogs import (SFTPConfigDialog, JsonViewerDialog, MaudeDialog,
-                     BinaryExportDialog, ErpSourceDialog, DataSourceDialog,
-                     StoSourceDialog, StoContactSelectionDialog, EmailPreviewDialog,
-                     MaudeRefdataDialog, SvnConfigDialog)
-from binary_convert import convert_dis_file, convert_dat_file
-from reports import (generate_trending_report, generate_correlation_report,
-                     get_correlation_report_title, update_html_table,
-                     draft_correlation_email)
-from plots import generate_clock_trending_plots, generate_residual_plot
-from misc import get_incremented_clkhst_name, SFTP_CONFIG_PATH
+from dialogs import (
+    BinaryExportDialog,
+    DataSourceDialog,
+    EmailPreviewDialog,
+    ErpSourceDialog,
+    JsonViewerDialog,
+    MaudeDialog,
+    MaudeRefdataDialog,
+    SFTPConfigDialog,
+    StoContactSelectionDialog,
+    StoSourceDialog,
+    SvnConfigDialog,
+)
+from misc import SFTP_CONFIG_PATH, get_incremented_clkhst_name
+from reports import (
+    draft_correlation_email,
+    generate_correlation_report,
+    generate_trending_report,
+    get_correlation_report_title,
+    update_html_table,
+)
+from workers import (
+    BatchOutputsWorker,
+    ConsoleStream,
+    ExportCSVWorker,
+    MaudeQueryWorker,
+    PipelineWorker,
+    ResidualPlotWorker,
+    SFTPWorker,
+    StoParserWorker,
+    TrendingPlotWorker,
+)
+
+CLOCK_TIMING_ROOT = Path("//noodle/fot/engineering/ccdm/Clock_Timing")
+DEV_DIR = Path("//noodle/fot/users/rhoover/Clock Tool Development Files")
+# PROD_DIR = Path("//noodle/FOT/engineering/ccdm/Clock_Timing/Clock Rate Trending_files")
 
 
 class ClockDriftApp(QMainWindow):
@@ -52,7 +91,7 @@ class ClockDriftApp(QMainWindow):
         self.dest_dat = None
 
         # Establishes default root for output folders and ledger tracking
-        self.base_out_dir = "//noodle/fot/engineering/ccdm/Clock_Timing/Clock Correlation Output"
+        self.base_out_dir = CLOCK_TIMING_ROOT / "Clock Correlation Output"
         self.out_dir = ""
         self.output_buttons = []
         self.output_actions = []
@@ -93,8 +132,8 @@ class ClockDriftApp(QMainWindow):
         self.action_corr = QAction("Correlation Report (.txt)", self)
         self.action_corr.triggered.connect(self.generate_correlation)
 
-        self.action_plot = QAction("Residual Plot (.png/.html)", self)
-        self.action_plot.triggered.connect(self.generate_plot)
+        self.action_residual_plot = QAction("Residual Plot (.png/.html)", self)
+        self.action_residual_plot.triggered.connect(self.generate_residual_plot)
 
         self.action_html_table = QAction("HTML Table", self)
         self.action_html_table.triggered.connect(self.update_html_record_table)
@@ -110,7 +149,7 @@ class ClockDriftApp(QMainWindow):
 
         self.output_actions = [
             self.action_binaries, self.action_trend, self.action_corr,
-            self.action_plot, self.action_html_table, self.action_maude_update,
+            self.action_residual_plot, self.action_html_table, self.action_maude_update,
             self.action_csv, self.action_trending_plot]
 
         for act in self.output_actions:
@@ -348,7 +387,7 @@ class ClockDriftApp(QMainWindow):
                 self.pull_erp_sftp()
 
     def select_erp_file_local(self):
-        default_dir = Path("//noodle/fot/engineering/ccdm/Clock_Timing/ERPFiles")
+        default_dir = CLOCK_TIMING_ROOT / "ERPFiles"
         file_path, _ = QFileDialog.getOpenFileName(
             self, "Select Ephemeris File", str(default_dir), "ERP Files (*.erp);;All Files (*.*)")
         if file_path:
@@ -369,7 +408,7 @@ class ClockDriftApp(QMainWindow):
         self.lbl_erp_path.setText("Downloading from Lucky.")
         self.lbl_erp_path.setStyleSheet("color: #f39c12; font-weight: bold; font-style: italic;")
 
-        erp_dest = Path("//noodle/fot/engineering/ccdm/Clock_Timing/ERPFiles")
+        erp_dest = CLOCK_TIMING_ROOT / "ERPFiles"
         self.worker_erp = SFTPWorker(cfg.get('remote_erp_dir', ''), '.erp', dest_dir=erp_dest)
 
         self.worker_erp.log.connect(self.append_to_console)
@@ -405,7 +444,7 @@ class ClockDriftApp(QMainWindow):
                 self.open_sto_parser()
 
     def select_nrt_files(self):
-        default_dir = Path("//noodle/fot/engineering/ccdm/Clock_Timing/NRTFiles")
+        default_dir = CLOCK_TIMING_ROOT / "NRTFiles"
         files, _ = QFileDialog.getOpenFileNames(
             self, "Select NRT Telemetry Files", str(default_dir), "NRT Files (*.nrt);;All Files (*.*)")
         if files:
@@ -678,6 +717,76 @@ class ClockDriftApp(QMainWindow):
             except Exception as e:
                 print(f"[ERROR] Binary export failed: {e}\n{traceback.format_exc()}")
 
+    def generate_trending_plots(self):
+        """Prompts for plot options on the UI thread and runs plot generation in a QThread."""
+        try:
+            should_generate = self._confirm_action(
+                "Confirm Trending Plot Generation",
+                "Generate trending plots for the current dataset?",
+                confirm_label="Generate",
+                cancel_label="Cancel",
+            )
+            if not should_generate:
+                print("[UI] Trending plot generation canceled.")
+                return
+
+            open_in_browser = self._confirm_action(
+                "Open in Browser",
+                "Open the generated plot in a web browser?",
+                confirm_label="Open",
+                cancel_label="Skip",
+            )
+
+            biannual_range: tuple[str, str] | None = None
+            want_biannual = self._confirm_action(
+                "Biannual Plot",
+                "Generate a biannual plot as well?",
+                confirm_label="Generate",
+                cancel_label="Skip",
+            )
+            if want_biannual:
+                biannual_range = self._prompt_biannual_range()
+                if biannual_range is None:
+                    print("[UI] Biannual plot skipped or invalid range entered.")
+
+            biannual_start = biannual_range[0] if biannual_range else None
+            biannual_end = biannual_range[1] if biannual_range else None
+
+            self.action_trending_plot.setEnabled(False)
+            print("[UI] Starting background trending plot generation...")
+
+            self.trending_plot_worker = TrendingPlotWorker(
+                biannual_start=biannual_start,
+                biannual_end=biannual_end,
+                open_in_browser=open_in_browser,
+                out_dir=self.out_dir,
+                parent=self,
+            )
+            self.trending_plot_worker.status.connect(lambda msg: print(f"[PLOT] {msg}"))
+            self.trending_plot_worker.finished.connect(self.on_trending_plots_finished)
+            self.trending_plot_worker.error.connect(self.on_trending_plots_error)
+            self.trending_plot_worker.start()
+
+        except Exception as e:
+            self.check_output_ready_state()
+            print(f"[ERROR] Trending Plot setup failed: {e}\n{traceback.format_exc()}")
+
+    def on_trending_plots_finished(self):
+        self.check_output_ready_state()
+        QMessageBox.information(
+            self,
+            "Trending Plots Complete",
+            f"Trending plots were generated successfully.",
+        )
+
+    def on_trending_plots_error(self, err_msg: str):
+        self.check_output_ready_state()
+        if "canceled by user" in err_msg:
+            print("[UI] Trending plot generation canceled.")
+        else:
+            print(f"[ERROR] Trending Plot update failed:\n{err_msg}")
+            QMessageBox.critical(self, "Trending Plot Error", err_msg)
+
     def _confirm_action(self, title: str, text: str, confirm_label: str = "Yes", cancel_label: str = "No") -> bool:
         box = QMessageBox(self)
         box.setWindowTitle(title)
@@ -719,43 +828,6 @@ class ClockDriftApp(QMainWindow):
             return None
 
         return start_clean, end_clean
-
-    def generate_trending_plots(self):
-        """Generates the Mission/Year trending plots and optional biannual/browser outputs."""
-        try:
-            should_generate = self._confirm_action(
-                "Confirm Trending Plot Generation",
-                "Generate trending plots for the current dataset?",
-                confirm_label="Generate",
-                cancel_label="Cancel",
-            )
-            if not should_generate:
-                print("[UI] Trending plot generation canceled.")
-                return
-
-            open_in_browser = self._confirm_action(
-                "Open in Browser",
-                "Open the generated plot in a web browser?",
-                confirm_label="Open",
-                cancel_label="Skip",
-            )
-
-            biannual_range: tuple[str, str] | None = None
-            want_biannual = self._confirm_action(
-                "Biannual Plot",
-                "Generate a biannual plot as well?",
-                confirm_label="Generate",
-                cancel_label="Skip",
-            )
-            if want_biannual:
-                biannual_range = self._prompt_biannual_range()
-
-            biannual_start = biannual_range[0] if biannual_range else None
-            biannual_end = biannual_range[1] if biannual_range else None
-
-            generate_clock_trending_plots(biannual_start=biannual_start, biannual_end=biannual_end, open_in_browser=open_in_browser)
-        except Exception as e:
-            print(f"[ERROR] Trending Plot update failed: {e}\n{traceback.format_exc()}")
 
     def draft_email(self):
         """Generates email text, locates the plot, displays the preview, and saves an .eml file."""
@@ -815,7 +887,7 @@ class ClockDriftApp(QMainWindow):
             print(f"[ERROR] Failed to draft email: {e}\n{traceback.format_exc()}")
 
     def generate_trending(self, autorun=False):
-        trend_dir = Path("//noodle/fot/users/rhoover/Clock Tool Development Files")
+        trend_dir = DEV_DIR
 
         try:
             if autorun:
@@ -865,27 +937,58 @@ class ClockDriftApp(QMainWindow):
         except Exception as e:
             print(f"[ERROR] Correlation report generation failed: {e}\n{traceback.format_exc()}")
 
-    def generate_plot(self, autorun=False):
+    def generate_residual_plot(self, autorun: bool = False):
+        """Prompts on the UI thread and generates the residual plot in a QThread."""
         try:
-            filetitle = get_correlation_report_title(self.nrt_df)
+            if not autorun:
+                should_generate = self._confirm_action(
+                    "Confirm Residual Plot Generation",
+                    "Generate residual plot for the current dataset?",
+                    confirm_label="Generate",
+                    cancel_label="Cancel",
+                )
+                if not should_generate:
+                    print("[UI] Residual plot generation canceled.")
+                    return
 
-            if autorun:
-                file_path = Path(self.out_dir) / f"{filetitle}_residuals.png"
-            else:
-                file_path, _ = QFileDialog.getSaveFileName(self, "Save Residual Plot",
-                                                           str(Path(self.out_dir) / f"{filetitle}_residuals.png"),
-                                                           "PNG Images (*.png);;HTML Files (*.html)")
+            self.action_residual_plot.setEnabled(False)
+            print("[UI] Starting background residual plot generation...")
 
-            if file_path:
-                generate_residual_plot(self.nrt_df, Path(file_path))
-                print(f"[UI] Plot successfully saved to {file_path}")
+            self.residual_plot_worker = ResidualPlotWorker(
+                nrt_df=self.nrt_df,
+                out_dir=self.out_dir,
+                parent=self)
+            self.residual_plot_worker.status.connect(lambda msg: print(f"[PLOT] {msg}"))
+            self.residual_plot_worker.finished.connect(self.on_residual_plot_finished)
+            self.residual_plot_worker.error.connect(self.on_residual_plot_error)
+            self.residual_plot_worker.start()
+
         except Exception as e:
-            print(f"[ERROR] Plot generation failed: {e}\n{traceback.format_exc()}")
+            self.check_output_ready_state()
+            print(f"[ERROR] Residual Plot setup failed: {e}\n{traceback.format_exc()}")
+
+    def on_residual_plot_finished(self, plot_path: str):
+        self.check_output_ready_state()
+        print(f"[UI] Residual plot successfully saved to {plot_path}")
+        location_text = f"\n\nSaved to:\n{plot_path}" if plot_path else ""
+        QMessageBox.information(
+            self,
+            "Residual Plot Complete",
+            f"Residual plot was generated successfully.{location_text}",
+        )
+
+    def on_residual_plot_error(self, err_msg: str):
+        self.check_output_ready_state()
+        if "canceled by user" in err_msg:
+            print("[UI] Residual plot generation canceled.")
+        else:
+            print(f"[ERROR] Residual Plot update failed:\n{err_msg}")
+            QMessageBox.critical(self, "Residual Plot Error", err_msg)
 
     def update_html_record_table(self):
         try:
             now = datetime.now(timezone.utc)
-            inputpath = Path("//noodle/fot/users/rhoover/Clock Tool Development Files")
+            inputpath = DEV_DIR
             target_file = inputpath / f"Clock_Correlation{now.strftime('%Y')}.htm"
 
             reply = QMessageBox.question(

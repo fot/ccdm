@@ -1,26 +1,37 @@
+import inspect
 import json
+import shutil
 import threading
 import traceback
-import shutil
-from pathlib import Path
-from PyQt6.QtCore import QObject, pyqtSignal, QThread
 from datetime import datetime, timedelta, timezone
-import pandas as pd
+from pathlib import Path
 
-from data_parsing import parse_erp_file, parse_nrt_file, parse_sto_file
+import pandas as pd
+from PyQt6.QtCore import QObject, QThread, pyqtSignal
+
+from binary_convert import convert_dat_file, convert_dis_file
 from clock_processing import calculate_clock_drift
-from misc import SFTP_CONFIG_PATH, get_incremented_clkhst_name
-from binary_convert import convert_dis_file, convert_dat_file
-from reports import (generate_trending_report, generate_correlation_report,
-                     update_html_table, get_correlation_report_title)
-from plots import generate_residual_plot
+from data_parsing import parse_erp_file, parse_nrt_file, parse_sto_file
 from maude_query import get_data
+from misc import SFTP_CONFIG_PATH, get_incremented_clkhst_name
+from plots import generate_clock_trending_plots, generate_residual_plot
+from reports import (
+    generate_correlation_report,
+    generate_trending_report,
+    get_correlation_report_title,
+    update_html_table,
+)
 
 try:
     import paramiko
+
     PARAMIKO_AVAILABLE = True
 except ImportError:
     PARAMIKO_AVAILABLE = False
+
+DEV_DIR = Path("//noodle/fot/users/rhoover/Clock Tool Development Files")
+PROD_DIR = Path("//noodle/FOT/engineering/ccdm/Clock_Timing/Clock Rate Trending_files")
+
 
 class ConsoleStream(QObject):
     """Intercepts sys.stdout for real-time GUI console updates."""
@@ -351,7 +362,7 @@ class BatchOutputsWorker(QThread):
 
             # 2. Trending Report (.xlsx)
             self.log.emit("[Batch] Generating Trending Report (.xlsx).")
-            trend_dir = Path("//noodle/fot/users/rhoover/Clock Tool Development Files")
+            trend_dir = DEV_DIR
             trend_file = trend_dir / "Clock Rate Trending (Test).xlsx"
             generate_trending_report(self.nrt_df, trend_file)
             self.log.emit("[Batch] Trending Report generated.\n")
@@ -374,7 +385,7 @@ class BatchOutputsWorker(QThread):
             # 5. Master HTML Record Table
             self.log.emit("[Batch] Updating Master HTML Record Table.")
             now = datetime.now(timezone.utc)
-            html_dir = Path("//noodle/fot/users/rhoover/Clock Tool Development Files")
+            html_dir = DEV_DIR
             html_file = html_dir / f"Clock_Correlation{now.strftime('%Y')}.htm"
             update_html_table(self.nrt_df, html_file)
             self.log.emit("[Batch] Master HTML Table updated.\n")
@@ -467,3 +478,84 @@ class MaudeQueryWorker(QThread):
 
         except Exception as e:
             self.error.emit(f"Failed to fetch MAUDE data:\n{e}\n{traceback.format_exc()}")
+
+
+class ResidualPlotWorker(QThread):
+    """Background thread to generate residual plots without freezing the GUI."""
+    status = pyqtSignal(str)
+    finished = pyqtSignal(str)  # Emits the output file path
+    error = pyqtSignal(str)
+
+    def __init__(self, nrt_df, out_dir, parent=None):
+        super().__init__(parent)
+        self.nrt_df = nrt_df
+        self.out_dir = out_dir
+        self._is_canceled = False
+
+    def cancel(self):
+        self._is_canceled = True
+
+    def run(self):
+        try:
+            if self._is_canceled:
+                self.error.emit("Residual plot generation canceled by user.")
+                return
+
+            self.status.emit("Generating residual plot...")
+            filetitle = get_correlation_report_title(self.nrt_df)
+            plot_file = Path(self.out_dir) / f"{filetitle}_residuals.png"
+            generate_residual_plot(self.nrt_df, plot_file)
+
+            if self._is_canceled:
+                self.error.emit("Residual plot generation canceled by user.")
+                return
+
+            self.status.emit("Residual plot generated successfully.")
+            self.finished.emit(str(plot_file))
+
+        except Exception as e:
+            self.error.emit(f"Failed to generate residual plot:\n{e}\n{traceback.format_exc()}")
+
+class TrendingPlotWorker(QThread):
+    """Background thread to generate trending plots without freezing the GUI."""
+
+    status = pyqtSignal(str)
+    finished = pyqtSignal(str)
+    error = pyqtSignal(str)
+
+    def __init__(
+        self,
+        biannual_start: str | None = None,
+        biannual_end: str | None = None,
+        open_in_browser: bool = False,
+        out_dir: str = "",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.biannual_start = biannual_start
+        self.biannual_end = biannual_end
+        self.open_in_browser = open_in_browser
+        self.out_dir = out_dir
+        self._is_canceled = False
+
+    def cancel(self):
+        self._is_canceled = True
+
+    def run(self):
+        try:
+            if self._is_canceled:
+                self.error.emit("Trending plot generation canceled by user.")
+                return
+
+            self.status.emit("Generating clock trending plots...")
+            generate_clock_trending_plots(self.biannual_start, self.biannual_end, self.open_in_browser)
+
+            if self._is_canceled:
+                self.error.emit("Trending plot generation canceled by user.")
+                return
+
+            self.status.emit("Trending plots generated successfully.")
+            self.finished.emit(self.out_dir)
+
+        except Exception as e:
+            self.error.emit(f"Failed to generate trending plots:\n{e}\n{traceback.format_exc()}")
