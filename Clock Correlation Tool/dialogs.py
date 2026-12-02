@@ -3,10 +3,29 @@ import traceback
 from pathlib import Path
 from datetime import datetime, time, timezone, timedelta
 from PyQt6.QtGui import QColor, QBrush
-from PyQt6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QPushButton, QListWidget,
-                             QLabel, QFileDialog, QTextEdit, QMessageBox, QComboBox,
-                             QFormLayout, QGroupBox, QLineEdit, QWidget, QAbstractItemView,
-                             QTableWidget, QTableWidgetItem, QHeaderView, QDateEdit)
+from PyQt6.QtWidgets import (
+    QDialog,
+    QVBoxLayout,
+    QHBoxLayout,
+    QPushButton,
+    QListWidget,
+    QLabel,
+    QFileDialog,
+    QTextEdit,
+    QMessageBox,
+    QComboBox,
+    QFormLayout,
+    QGroupBox,
+    QLineEdit,
+    QWidget,
+    QAbstractItemView,
+    QTableWidget,
+    QTableWidgetItem,
+    QHeaderView,
+    QDateEdit,
+    QRadioButton,
+    QButtonGroup
+)
 from PyQt6.QtCore import Qt, QDate
 from workers import SFTPWorker
 from reports import update_maude_refdata
@@ -370,55 +389,56 @@ class StoSourceDialog(QDialog):
 
 class StoContactSelectionDialog(QDialog):
     """Interactive table dialog enforcing a 15-contact limit based on exact STO intersection."""
+
     def __init__(self, supports, history_file, parent=None):
+        """Initialize contact selection state, load contact history, and build the UI."""
         super().__init__(parent)
         self.setWindowTitle("Select Support Contacts")
-        self.resize(800, 900)
+        self.setSizeGripEnabled(True)
+        self.resize(850, 750)
 
         self.supports = supports
         self.history_file = Path(history_file)
 
-        self.history_dict = {}       # Master dictionary of all known contacts: key=(start, end)
+        self.history_dict = {}  # Master dictionary of all known contacts: key=(start, end)
         self.locked_windows = set()  # Set of keys (start, end) for forced historical selections
-        self.selected_windows = []   # Final output payload
-        self.is_rerun = False        # Determines if we lock 15 or 8
+        self.selected_windows = []  # Final output payload
+        self.is_rerun = False  # Determines if we lock 15 or 8
 
         self.load_history()
         self.init_ui()
 
     def load_history(self):
-        """Reads the JSON ledger. Removes the legacy 'selected' boolean and maps times."""
-        if self.history_file.exists():
-            try:
-                with open(self.history_file, 'r') as f:
-                    data = json.load(f)
-                    for item in data:
-                        # Clean up legacy 'selected' keys if they exist in older files
-                        if 'selected' in item:
-                            del item['selected']
+        """Read the JSON contact ledger, strip legacy 'selected' flags, and index by support key."""
+        if not self.history_file.exists():
+            return
 
-                        # Use exact start/end strings as the unique identifier key
-                        key = (item['support_start'], item['support_end'])
-                        self.history_dict[key] = item
-            except Exception as e:
-                print(f"[WARNING] Could not read contact history: {e}\n{traceback.format_exc()}")
+        try:
+            with open(self.history_file, "r") as f:
+                data = json.load(f)
+                for item in data:
+                    # Clean up legacy 'selected' keys if they exist in older files
+                    if "selected" in item:
+                        del item["selected"]
+
+                    # Use exact start/end strings as the unique identifier key
+                    key = (item["support_start"], item["support_end"])
+                    self.history_dict[key] = item
+        except Exception as e:
+            print(f"[WARNING] Could not read contact history: {e}\n{traceback.format_exc()}")
 
     def init_ui(self):
+        """Build the contact table, apply historical lock rules, fit columns, and wire actions."""
         layout = QVBoxLayout(self)
 
-        # Setup Table
         self.table = QTableWidget(len(self.supports), 5)
         self.table.setHorizontalHeaderLabels([
-            "Support Start", 
-            "Support End", 
-            "Duration (min)", 
+            "Support Start",
+            "Support End",
+            "Duration (min)",
             "Extraction Window",
-            "Status"
+            "Status",
         ])
-
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -428,19 +448,18 @@ class StoContactSelectionDialog(QDialog):
         new_valid_keys = []
 
         for sup in self.supports:
-            key = (sup['start'].strftime('%Y:%j:%H:%M:%S'), sup['end'].strftime('%Y:%j:%H:%M:%S'))
+            key = (sup["start"].strftime("%Y:%j:%H:%M:%S"), sup["end"].strftime("%Y:%j:%H:%M:%S"))
 
             if key in self.history_dict:
                 hist_item = self.history_dict[key]
                 # Source of truth: select_start and select_end are not null
-                if hist_item.get('select_start') is not None and hist_item.get('select_end') is not None:
+                if hist_item.get("select_start") is not None and hist_item.get("select_end") is not None:
                     sto_hist_selected_keys.append(key)
-            else:
-                if sup['is_valid']:
-                    new_valid_keys.append(key)
+            elif sup["is_valid"]:
+                new_valid_keys.append(key)
 
         # 2. Determine limits: If no new valid supports exist, it's a rerun (lock 15). Otherwise lock 8.
-        self.is_rerun = (len(new_valid_keys) == 0)
+        self.is_rerun = len(new_valid_keys) == 0
         lock_target = 15 if self.is_rerun else 8
 
         # 3. Sort chronologically and lock the targeted amount from the STO overlap
@@ -449,26 +468,37 @@ class StoContactSelectionDialog(QDialog):
 
         # 4. Populate Table
         for row, sup in enumerate(self.supports):
-            item_start = QTableWidgetItem(sup['start'].strftime('(%b/%d/%Y) %Y:%j:%H:%M:%S'))
-            item_end = QTableWidgetItem(sup['end'].strftime('(%b/%d/%Y) %Y:%j:%H:%M:%S'))
+            item_start = QTableWidgetItem(sup["start"].strftime("(%b/%d/%Y) %Y:%j:%H:%M:%S"))
+            item_end = QTableWidgetItem(sup["end"].strftime("(%b/%d/%Y) %Y:%j:%H:%M:%S"))
             item_dur = QTableWidgetItem(f"{sup['duration_min']:.1f}")
 
-            key = (sup['start'].strftime('%Y:%j:%H:%M:%S'), sup['end'].strftime('%Y:%j:%H:%M:%S'))
+            key = (sup["start"].strftime("%Y:%j:%H:%M:%S"), sup["end"].strftime("%Y:%j:%H:%M:%S"))
 
-            is_valid = sup['is_valid']
+            is_valid = bool(sup["is_valid"])
             is_locked = key in self.locked_windows
             is_historical = key in self.history_dict
+
+            has_window = (
+                is_valid
+                and sup.get("window_start") is not None
+                and sup.get("window_end") is not None
+            )
+            window_range_str = (
+                f"{sup['window_start'].strftime('%H:%M')} - {sup['window_end'].strftime('%H:%M')}"
+                if has_window
+                else "Insufficient Duration"
+            )
 
             # Determine Status and Window Text
             if is_locked:
                 status_str = "Historical (Locked)"
-                window_str = f"{sup['window_start'].strftime('%H:%M')} - {sup['window_end'].strftime('%H:%M')}"
+                window_str = window_range_str
             elif is_historical:
                 status_str = "Historical (Ignored)"
-                window_str = f"{sup['window_start'].strftime('%H:%M')} - {sup['window_end'].strftime('%H:%M')}" if is_valid else "Insufficient Duration"
+                window_str = window_range_str
             elif is_valid:
                 status_str = "New"
-                window_str = f"{sup['window_start'].strftime('%H:%M')} - {sup['window_end'].strftime('%H:%M')}"
+                window_str = window_range_str
             else:
                 status_str = "Invalid"
                 window_str = "Insufficient Duration"
@@ -478,8 +508,8 @@ class StoContactSelectionDialog(QDialog):
 
             # Formatting & Interaction Rules
             if is_locked:
-                hist_bg = QBrush(QColor("#2c3e50")) # dark blue-gray
-                hist_fg = QBrush(QColor("#ecf0f1")) # light text
+                hist_bg = QBrush(QColor("#2c3e50"))  # dark blue-gray
+                hist_fg = QBrush(QColor("#ecf0f1"))  # light text
                 for item in (item_start, item_end, item_dur, item_win, item_status):
                     item.setBackground(hist_bg)
                     item.setForeground(hist_fg)
@@ -496,6 +526,7 @@ class StoContactSelectionDialog(QDialog):
             self.table.setItem(row, 3, item_win)
             self.table.setItem(row, 4, item_status)
 
+        self.fit_table_columns(padding=16, min_widths={3: 180})
         layout.addWidget(self.table)
         self.table.itemSelectionChanged.connect(self.check_selection_limit)
 
@@ -507,11 +538,26 @@ class StoContactSelectionDialog(QDialog):
 
         self.check_selection_limit()
 
+    def fit_table_columns(self, padding: int = 16, min_widths: dict[int, int] | None = None):
+        """Auto-fit column widths to cell contents with padding while keeping manual resizing."""
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        header.setStretchLastSection(True)
+        self.table.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+
+        self.table.resizeColumnsToContents()
+
+        min_widths = min_widths or {}
+        for col in range(self.table.columnCount()):
+            fitted_width = self.table.columnWidth(col) + padding
+            floor_width = min_widths.get(col, 0)
+            self.table.setColumnWidth(col, max(fitted_width, floor_width))
+
     def check_selection_limit(self):
-        selected_rows = set(item.row() for item in self.table.selectedItems())
+        """Validate total selected contacts against the 15-contact cap and update the button."""
+        selected_rows = {item.row() for item in self.table.selectedItems()}
         new_count = len(selected_rows)
 
-        # Safely count how many locked windows were successfully matched
         locked_count = len(self.locked_windows)
         allowed_new = 15 - locked_count
 
@@ -525,69 +571,91 @@ class StoContactSelectionDialog(QDialog):
             self.btn_select.setStyleSheet("background-color: #27ae60; color: white; font-weight: bold; padding: 8px;")
 
     def on_select(self):
-        # 1. Gather User Selections
-        user_selected_rows = set(item.row() for item in self.table.selectedItems())
+        """Collect selected extraction windows, persist updated history to JSON, and accept."""
+        user_selected_rows = {item.row() for item in self.table.selectedItems()}
 
-        # Ensure they have something valid to extract
         if not user_selected_rows and not self.locked_windows:
             QMessageBox.warning(self, "Selection Error", "No contacts are selected for extraction.")
             return
 
         self.selected_windows = []
 
-        # 2. Iterate STO, build final payload, and update the Master History Dictionary
         for row, sup in enumerate(self.supports):
-            sup_start_doy = sup['start'].strftime('%Y:%j:%H:%M:%S')
-            sup_end_doy = sup['end'].strftime('%Y:%j:%H:%M:%S')
+            sup_start_doy = sup["start"].strftime("%Y:%j:%H:%M:%S")
+            sup_end_doy = sup["end"].strftime("%Y:%j:%H:%M:%S")
             key = (sup_start_doy, sup_end_doy)
 
             is_selected = (key in self.locked_windows) or (row in user_selected_rows)
 
-            if is_selected and sup['is_valid']:
-                win_start = sup['window_start']
-                win_end = sup['window_end']
+            if is_selected and sup["is_valid"]:
+                win_start = sup["window_start"]
+                win_end = sup["window_end"]
                 self.selected_windows.append((win_start, win_end))
-                sel_start_str = win_start.strftime('%Y:%j:%H:%M:%S')
-                sel_end_str = win_end.strftime('%Y:%j:%H:%M:%S')
+                sel_start_str = win_start.strftime("%Y:%j:%H:%M:%S")
+                sel_end_str = win_end.strftime("%Y:%j:%H:%M:%S")
             else:
                 sel_start_str = None
                 sel_end_str = None
 
-            # Create or overwrite the entry in the dictionary. 
             # Note: "selected" boolean is completely removed per flow requirement.
             self.history_dict[key] = {
-                'support_start': sup_start_doy,
-                'support_end': sup_end_doy,
-                'select_start': sel_start_str,
-                'select_end': sel_end_str
+                "support_start": sup_start_doy,
+                "support_end": sup_end_doy,
+                "select_start": sel_start_str,
+                "select_end": sel_end_str,
             }
 
-        # 3. Convert dictionary to chronological list and save
         history_list = list(self.history_dict.values())
-        history_list.sort(key=lambda x: x['support_start'])
+        history_list.sort(key=lambda x: x["support_start"])
 
         try:
             self.history_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.history_file, 'w') as f:
+            with open(self.history_file, "w") as f:
                 json.dump(history_list, f, indent=4)
         except Exception as e:
-            QMessageBox.warning(self, "Save Error",
-                                f"Could not save contact history:\n {e}\n{traceback.format_exc()}")
+            QMessageBox.warning(
+                self,
+                "Save Error",
+                f"Could not save contact history:\n {e}\n{traceback.format_exc()}",
+            )
 
         self.accept()
 
 
 class BinaryExportDialog(QDialog):
-    """Dialog configuring local binary exports with SFTP integrations."""
+    """Dialog configuring binary exports either by appending to base files or creating new ones."""
+
     def __init__(self, parent=None):
+        """Initialize export mode options, base file paths, and SFTP controls."""
         super().__init__(parent)
         self.setWindowTitle("Export Binary Databases")
-        self.resize(500, 300)
+        self.resize(520, 340)
+
+        self.create_new = False
         self.base_dis = None
         self.base_dat = None
+
         layout = QVBoxLayout(self)
 
-        file_group = QGroupBox("Base Legacy Databases (To Append)")
+        # Export Mode Selection
+        mode_group = QGroupBox("Export Mode")
+        mode_layout = QVBoxLayout()
+        self.radio_append = QRadioButton("Append to Existing Legacy Databases (.DIS / .DAT)")
+        self.radio_new = QRadioButton("Generate New Binary Files (No Base File Required)")
+        self.radio_append.setChecked(True)
+
+        self.mode_group_btns = QButtonGroup(self)
+        self.mode_group_btns.addButton(self.radio_append)
+        self.mode_group_btns.addButton(self.radio_new)
+
+        self.radio_append.toggled.connect(self._on_mode_changed)
+        mode_layout.addWidget(self.radio_append)
+        mode_layout.addWidget(self.radio_new)
+        mode_group.setLayout(mode_layout)
+        layout.addWidget(mode_group)
+
+        # Base Files Group
+        self.file_group = QGroupBox("Base Legacy Databases (To Append)")
         file_layout = QFormLayout()
 
         # DIS Row
@@ -616,8 +684,8 @@ class BinaryExportDialog(QDialog):
 
         file_layout.addRow(dis_widget, self.lbl_dis)
         file_layout.addRow(dat_widget, self.lbl_dat)
-        file_group.setLayout(file_layout)
-        layout.addWidget(file_group)
+        self.file_group.setLayout(file_layout)
+        layout.addWidget(self.file_group)
 
         self.lbl_status = QLabel("")
         self.lbl_status.setStyleSheet("color: #f39c12; font-style: italic;")
@@ -635,71 +703,99 @@ class BinaryExportDialog(QDialog):
         btn_layout.addWidget(self.btn_export)
         layout.addLayout(btn_layout)
 
+    def _on_mode_changed(self, checked: bool):
+        """Toggle base file controls when switching between append and new-file modes."""
+        is_append = self.radio_append.isChecked()
+        self.create_new = not is_append
+        self.file_group.setEnabled(is_append)
+
+        if self.create_new:
+            self.base_dis = None
+            self.base_dat = None
+            self.lbl_dis.setText("New file mode")
+            self.lbl_dat.setText("New file mode")
+            self.lbl_status.setText("Will generate new .DIS/.DAT files without base files.")
+        else:
+            self.lbl_dis.setText("None")
+            self.lbl_dat.setText("None")
+            self.lbl_status.setText("")
+
     def select_dis(self):
+        """Prompt for a local base .DIS file."""
         f, _ = QFileDialog.getOpenFileName(self, "Select Base .DIS", "", "DIS Files (*.DIS *.dis)")
         if f:
             self.base_dis = f
             self.lbl_dis.setText(Path(f).name)
 
     def select_dat(self):
+        """Prompt for a local base .DAT file."""
         f, _ = QFileDialog.getOpenFileName(self, "Select Base .DAT", "", "DAT Files (*.DAT *.dat)")
         if f:
             self.base_dat = f
             self.lbl_dat.setText(Path(f).name)
 
-    def _get_sftp_config(self):
+    def _get_sftp_config(self) -> dict | None:
+        """Load SFTP configuration JSON or warn if missing."""
         if not SFTP_CONFIG_PATH.exists():
             QMessageBox.warning(self, "Error", "SFTP Config not found. Set it in Settings.")
             return None
-        with open(SFTP_CONFIG_PATH, 'r') as f:
+        with open(SFTP_CONFIG_PATH, "r") as f:
             return json.load(f)
 
     def pull_sftp_dis(self):
+        """Download the latest CLKHST .DIS file over SFTP."""
         cfg = self._get_sftp_config()
-        if not cfg: return
+        if not cfg:
+            return
         self.btn_sftp_dis.setEnabled(False)
         self.btn_sftp_dis.setText("Downloading...")
         self.lbl_status.setText("Connecting to SFTP for .DIS...")
-        
-        self.worker_dis = SFTPWorker(cfg.get('remote_bin_dir', ''), '.DIS', file_prefix='CLKHST_')
+
+        self.worker_dis = SFTPWorker(cfg.get("remote_bin_dir", ""), ".DIS", file_prefix="CLKHST_")
         self.worker_dis.finished.connect(self.on_sftp_dis_success)
         self.worker_dis.error.connect(self.on_sftp_dis_error)
         self.worker_dis.start()
 
-    def on_sftp_dis_success(self, local_path):
+    def on_sftp_dis_success(self, local_path: str):
+        """Store downloaded .DIS path and reset button state."""
         self.base_dis = local_path
         self.lbl_dis.setText(f"(SFTP) {Path(local_path).name}")
-        self.btn_sftp_dis.setText("Pull Latest (SFTP)")
+        self.btn_sftp_dis.setText("Pull Latest DIS File (SFTP)")
         self.btn_sftp_dis.setEnabled(True)
         self.lbl_status.setText("Successfully pulled .DIS file.")
 
-    def on_sftp_dis_error(self, err):
+    def on_sftp_dis_error(self, err: str):
+        """Report .DIS SFTP failure and re-enable button."""
         self.lbl_status.setText(f"Error: {err}")
-        self.btn_sftp_dis.setText("Pull Latest (SFTP)")
+        self.btn_sftp_dis.setText("Pull Latest DIS File (SFTP)")
         self.btn_sftp_dis.setEnabled(True)
 
     def pull_sftp_dat(self):
+        """Download the latest CLKHST .DAT file over SFTP."""
         cfg = self._get_sftp_config()
-        if not cfg: return
+        if not cfg:
+            return
         self.btn_sftp_dat.setEnabled(False)
         self.btn_sftp_dat.setText("Downloading...")
         self.lbl_status.setText("Connecting to SFTP for .DAT...")
 
-        self.worker_dat = SFTPWorker(cfg.get('remote_bin_dir', ''), '.DAT', file_prefix='CLKHST_')
+        self.worker_dat = SFTPWorker(cfg.get("remote_bin_dir", ""), ".DAT", file_prefix="CLKHST_")
         self.worker_dat.finished.connect(self.on_sftp_dat_success)
         self.worker_dat.error.connect(self.on_sftp_dat_error)
         self.worker_dat.start()
 
-    def on_sftp_dat_success(self, local_path):
+    def on_sftp_dat_success(self, local_path: str):
+        """Store downloaded .DAT path and reset button state."""
         self.base_dat = local_path
         self.lbl_dat.setText(f"(SFTP) {Path(local_path).name}")
-        self.btn_sftp_dat.setText("Pull Latest (SFTP)")
+        self.btn_sftp_dat.setText("Pull Latest DAT File (SFTP)")
         self.btn_sftp_dat.setEnabled(True)
         self.lbl_status.setText("Successfully pulled .DAT file.")
 
-    def on_sftp_dat_error(self, err):
+    def on_sftp_dat_error(self, err: str):
+        """Report .DAT SFTP failure and re-enable button."""
         self.lbl_status.setText(f"Error: {err}")
-        self.btn_sftp_dat.setText("Pull Latest (SFTP)")
+        self.btn_sftp_dat.setText("Pull Latest DAT File (SFTP)")
         self.btn_sftp_dat.setEnabled(True)
 
 

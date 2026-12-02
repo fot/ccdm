@@ -33,24 +33,38 @@ DEV_DIR = Path("//noodle/fot/users/rhoover/Clock Tool Development Files")
 PROD_DIR = Path("//noodle/FOT/engineering/ccdm/Clock_Timing/Clock Rate Trending_files")
 
 
+class _ParsingCanceled(Exception):
+    """Internal exception used to unwind STO parsing immediately on cancellation."""
+
+
 class ConsoleStream(QObject):
-    """Intercepts sys.stdout for real-time GUI console updates."""
+    """Redirects writes to sys.stdout into a Qt signal for live GUI console display."""
+
     text_written = pyqtSignal(str)
 
-    def write(self, text):
+    def write(self, text: str):
+        """Emit text to connected console slots."""
         self.text_written.emit(str(text))
 
     def flush(self):
-        pass
+        """Satisfy the file-like stream interface."""
 
 
 class SFTPWorker(QThread):
-    """Generic background worker to fetch the newest file from an SFTP directory."""
-    finished = pyqtSignal(str) 
+    """Background worker that locates and downloads the newest matching file over SFTP."""
+
+    finished = pyqtSignal(str)
     error = pyqtSignal(str)
     log = pyqtSignal(str)
 
-    def __init__(self, remote_dir, file_ext, dest_dir=None, file_prefix=None):
+    def __init__(
+        self,
+        remote_dir: str,
+        file_ext: str,
+        dest_dir: str | Path | None = None,
+        file_prefix: str | None = None,
+    ):
+        """Configure remote directory scan filters and local destination path."""
         super().__init__()
         self.remote_dir = remote_dir
         self.file_ext = file_ext
@@ -58,16 +72,21 @@ class SFTPWorker(QThread):
         self.file_prefix = file_prefix
 
     def run(self):
+        """Connect to SFTP, find the newest matching file, download it, and emit its path."""
         if not PARAMIKO_AVAILABLE:
-            self.error.emit("The 'paramiko' library is missing. Run 'pip install paramiko' to use SFTP features.")
+            self.error.emit(
+                "The 'paramiko' library is missing. Run 'pip install paramiko' to use SFTP features."
+            )
             return
 
         if not SFTP_CONFIG_PATH.exists():
-            self.error.emit("SFTP Config not found. Please set credentials in Settings -> SFTP Configuration.")
+            self.error.emit(
+                "SFTP Config not found. Please set credentials in Settings -> SFTP Configuration."
+            )
             return
 
         try:
-            with open(SFTP_CONFIG_PATH, 'r') as f:
+            with open(SFTP_CONFIG_PATH, "r") as f:
                 cfg = json.load(f)
 
             self.log.emit(f"[UI] Connecting to SFTP server {cfg.get('host')}.\n")
@@ -75,51 +94,45 @@ class SFTPWorker(QThread):
             ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
 
             connect_kwargs = {
-                "hostname": cfg.get('host'),
-                "port": int(cfg.get('port', 22)),
-                "username": cfg.get('user'),
-                "timeout": 10
+                "hostname": cfg.get("host"),
+                "port": int(cfg.get("port", 22)),
+                "username": cfg.get("user"),
+                "timeout": 10,
             }
-            if cfg.get('password'):
-                connect_kwargs["password"] = cfg.get('password')
+            if cfg.get("password"):
+                connect_kwargs["password"] = cfg.get("password")
 
             ssh.connect(**connect_kwargs)
             sftp = ssh.open_sftp()
 
             self.log.emit(f"[UI] Scanning remote directory: {self.remote_dir}\n")
-            latest_time = 0
+            latest_time = 0.0
             latest_file = None
+            ext_lower = self.file_ext.lower()
+            prefix_lower = self.file_prefix.lower() if self.file_prefix else None
 
             for attr in sftp.listdir_attr(self.remote_dir):
-                filename_lower = attr.filename.lower()
-
-                # Check extension
-                if filename_lower.endswith(self.file_ext.lower()):
-
-                    # Check prefix if one was provided
-                    if self.file_prefix and not filename_lower.startswith(self.file_prefix.lower()):
-                        continue 
-
-                    # Find the newest matching file
-                    if attr.st_mtime > latest_time:
-                        latest_time = attr.st_mtime
-                        latest_file = attr.filename
+                name_lower = attr.filename.lower()
+                if not name_lower.endswith(ext_lower):
+                    continue
+                if prefix_lower and not name_lower.startswith(prefix_lower):
+                    continue
+                if attr.st_mtime > latest_time:
+                    latest_time = attr.st_mtime
+                    latest_file = attr.filename
 
             if not latest_file:
-                raise FileNotFoundError(f"[UI] No {self.file_ext} files matching criteria found in {self.remote_dir}\n")
+                raise FileNotFoundError(
+                    f"[UI] No {self.file_ext} files matching criteria found in {self.remote_dir}\n"
+                )
 
             self.log.emit(f"[UI] Found latest file: {latest_file}. Downloading.\n")
 
-            if self.dest_dir:
-                cache_dir = Path(self.dest_dir)
-            else:
-                cache_dir = Path.home() / ".sftp_cache"
-
+            cache_dir = Path(self.dest_dir) if self.dest_dir else Path.home() / ".sftp_cache"
             cache_dir.mkdir(parents=True, exist_ok=True)
             local_path = cache_dir / latest_file
 
             sftp.get(f"{self.remote_dir}/{latest_file}", str(local_path))
-
             sftp.close()
             ssh.close()
 
@@ -129,28 +142,37 @@ class SFTPWorker(QThread):
 
 
 class PipelineWorker(QThread):
-    """Runs heavy calculations in a background thread to keep the GUI responsive."""
+    """Background worker that parses ephemeris and telemetry inputs and runs clock drift."""
+
     finished = pyqtSignal(object)
     error = pyqtSignal(str)
 
-    def __init__(self, erp_file, nrt_files, erp_interpolate, legacy_mode=False, telemetry_df=None):
+    def __init__(
+        self,
+        erp_file: str | Path,
+        nrt_files: list[str],
+        erp_interpolate: str,
+        legacy_mode: bool = False,
+        telemetry_df: pd.DataFrame | None = None,
+    ):
+        """Store input paths, interpolation settings, legacy flag, and pre-sliced telemetry."""
         super().__init__()
         self.erp_file = erp_file
         self.nrt_files = nrt_files
+        self.erp_interpolate = erp_interpolate
         self.legacy_mode = legacy_mode
         self.telemetry_df = telemetry_df
-        self.erp_interpolate = erp_interpolate
 
     def run(self):
+        """Parse inputs, combine telemetry frames, calculate clock drift, and emit result."""
         try:
-            # 1. Parse Ephemeris Data
             erp_df = parse_erp_file(self.erp_file)
 
-            # 2. Parse all NRT paths and concatenate with any pre-sliced telemetry
             nrt_dataframes = []
-
             if self.telemetry_df is not None:
-                print(f"[UI] Passing {len(self.telemetry_df)} sliced STO data points into the correlation engine.")
+                print(
+                    f"[UI] Passing {len(self.telemetry_df)} sliced STO data points into the correlation engine."
+                )
                 nrt_dataframes.append(self.telemetry_df)
 
             for path in self.nrt_files:
@@ -160,27 +182,24 @@ class PipelineWorker(QThread):
                 raise ValueError("No telemetry data was provided to process.")
 
             nrt_df = pd.concat(nrt_dataframes, ignore_index=True)
-
-            # 3. Execute Processing Logic using pure DataFrames
-            result_df = calculate_clock_drift(erp_df, nrt_df, self.erp_interpolate, legacy_mode=self.legacy_mode)
-
+            result_df = calculate_clock_drift(
+                erp_df, nrt_df, self.erp_interpolate, legacy_mode=self.legacy_mode
+            )
             self.finished.emit(result_df)
-
         except Exception as e:
-            self.error.emit(f"{str(e)}\n{traceback.format_exc()}")
-
-
-class _ParsingCanceled(Exception):
-    """Internal control-flow exception to unwind parsing immediately."""
+            self.error.emit(f"{e}\n{traceback.format_exc()}")
 
 
 class StoParserWorker(QThread):
+    """Background worker that parses STO files, deduplicates VCDUs, and trims to 08:00 bounds."""
+
     progress = pyqtSignal(int)
     status = pyqtSignal(str)
     finished = pyqtSignal(object)
     error = pyqtSignal(str)
 
-    def __init__(self, file_paths, parent=None):
+    def __init__(self, file_paths: list[str | Path] | str | Path, parent=None):
+        """Initialize the STO parser worker with one or more file paths."""
         super().__init__(parent)
         if isinstance(file_paths, (str, Path)):
             self.file_paths = [file_paths]
@@ -189,45 +208,58 @@ class StoParserWorker(QThread):
         self._cancel_event = threading.Event()
 
     def cancel(self):
+        """Request cancellation of the active STO parse."""
         self._cancel_event.set()
 
     def is_canceled(self) -> bool:
+        """Return True if cancellation has been requested."""
         return self._cancel_event.is_set()
 
     def _check_canceled(self):
+        """Raise _ParsingCanceled if the worker has been canceled."""
         if self._cancel_event.is_set():
             raise _ParsingCanceled("STO parsing canceled by user.")
 
-    def filter_dataframe(self, df):
-        """Truncate data to at most the most current 15-day window, bounded from 08:00 to 08:00."""
+    def _scaled_progress(self, file_idx: int, file_pct: float) -> int:
+        """Compute overall percentage across all queued STO files."""
+        num_files = max(1, len(self.file_paths))
+        return int(((file_idx + (file_pct / 100.0)) / num_files) * 100)
+
+    def _parse_single_file(self, fpath: str | Path, file_idx: int) -> pd.DataFrame | None:
+        """Parse a single STO file while forwarding progress and cancellation checks."""
+
+        def file_progress_cb(file_pct: float):
+            self._check_canceled()
+            self.progress.emit(self._scaled_progress(file_idx, file_pct))
+
+        sig = inspect.signature(parse_sto_file)
+        kwargs = {}
+        if "progress_callback" in sig.parameters:
+            kwargs["progress_callback"] = file_progress_cb
+        if "is_canceled" in sig.parameters:
+            kwargs["is_canceled"] = self.is_canceled
+
+        return parse_sto_file(fpath, **kwargs)
+
+    def filter_dataframe(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Truncate data to at most the most current 15-day window bounded from 08:00 to 08:00."""
         self._check_canceled()
-        if df.empty or 'datetime' not in df.columns:
+        if df.empty or "datetime" not in df.columns:
             return df
 
-        # 1. Get temporal extent of combined dataset
-        min_dt = df['datetime'].min()
-        max_dt = df['datetime'].max()
+        min_dt = df["datetime"].min()
+        max_dt = df["datetime"].max()
 
-        # 2. Determine the most recent complete 08:00 end boundary
         end_base = max_dt.replace(hour=8, minute=0, second=0, microsecond=0)
-        if max_dt < end_base:
-            filter_end = end_base - timedelta(days=1)
-        else:
-            filter_end = end_base
+        filter_end = end_base - timedelta(days=1) if max_dt < end_base else end_base
 
-        # 3. Target 15 days back from the latest 08:00 mark
-        target_start = filter_end - timedelta(days=16)  # 16 days to include the full 15-day window
+        target_start = filter_end - timedelta(days=16)
 
-        # 4. If total dataset is shorter than 15 days, fall back to earliest 08:00
         earliest_base = min_dt.replace(hour=8, minute=0, second=0, microsecond=0)
-        if min_dt > earliest_base:
-            earliest_08 = earliest_base + timedelta(days=1)
-        else:
-            earliest_08 = earliest_base
+        earliest_08 = earliest_base + timedelta(days=1) if min_dt > earliest_base else earliest_base
 
         filter_start = max(target_start, earliest_08)
 
-        # 5. Guard check: verify non-zero window
         if filter_start >= filter_end:
             msg = f"[WARNING] No valid 08:00-to-08:00 window available between {min_dt} and {max_dt}."
             self.status.emit(msg)
@@ -236,76 +268,54 @@ class StoParserWorker(QThread):
 
         self._check_canceled()
 
-        # 6. Apply filter
-        df_filtered = df[(df['datetime'] >= filter_start) & (df['datetime'] <= filter_end)].copy()
+        df_filtered = df[(df["datetime"] >= filter_start) & (df["datetime"] <= filter_end)].copy()
         df_filtered = df_filtered.reset_index(drop=True)
 
         days_spanned = (filter_end - filter_start).days
-        msg = (f"Truncated STO data to the most current {days_spanned}-day window "
-               f"({filter_start.strftime('%Y:%j:%H:%M')} to {filter_end.strftime('%Y:%j:%H:%M')}). "
-               f"{len(df_filtered)} entries remain.")
+        msg = (
+            f"Truncated STO data to the most current {days_spanned}-day window "
+            f"({filter_start.strftime('%Y:%j:%H:%M')} to {filter_end.strftime('%Y:%j:%H:%M')}). "
+            f"{len(df_filtered)} entries remain."
+        )
         self.status.emit(msg)
         print(f"[UI] {msg}")
-
         return df_filtered
 
     def run(self):
+        """Parse all STO files, deduplicate by VCDU, filter time bounds, and emit combined DataFrame."""
         try:
             parsed_dfs = []
             num_files = len(self.file_paths)
 
             for idx, fpath in enumerate(self.file_paths):
                 self._check_canceled()
+                self.status.emit(f"Loading file {idx + 1} of {num_files}: {Path(fpath).name}")
+                self.progress.emit(self._scaled_progress(idx, 0.0))
 
-                fname = Path(fpath).name
-                self.status.emit(f"Loading file {idx + 1} of {num_files}: {fname}")
-
-                start_pct = int((idx / num_files) * 100)
-                self.progress.emit(start_pct)
-
-                def file_progress_cb(file_pct):
-                    self._check_canceled()
-                    overall_pct = int(((idx + (file_pct / 100.0)) / num_files) * 100)
-                    self.progress.emit(overall_pct)
-
-                try:
-                    df = parse_sto_file(
-                        fpath,
-                        progress_callback=file_progress_cb,
-                        is_canceled=self.is_canceled,
-                    )
-                except TypeError:
-                    try:
-                        df = parse_sto_file(fpath, progress_callback=file_progress_cb)
-                    except TypeError:
-                        df = parse_sto_file(fpath)
-
+                df = self._parse_single_file(fpath, idx)
                 self._check_canceled()
 
                 if df is not None and not df.empty:
                     parsed_dfs.append(df)
 
-                end_pct = int(((idx + 1) / num_files) * 100)
-                self.progress.emit(end_pct)
+                self.progress.emit(self._scaled_progress(idx, 100.0))
 
             self._check_canceled()
-
             if not parsed_dfs:
                 self.finished.emit(pd.DataFrame())
                 return
 
-            # Merge all parsed dataframes
             combined_df = pd.concat(parsed_dfs, ignore_index=True)
             self._check_canceled()
 
-            if 'vcdu' in combined_df.columns:
-                combined_df = combined_df.sort_values(by='vcdu')
-                combined_df = combined_df.drop_duplicates(subset=['vcdu'])
-                combined_df = combined_df.reset_index(drop=True)
+            if "vcdu" in combined_df.columns:
+                combined_df = (
+                    combined_df.sort_values(by="vcdu")
+                    .drop_duplicates(subset=["vcdu"])
+                    .reset_index(drop=True)
+                )
 
             self._check_canceled()
-
-            # Filter to clean 08:00 to 08:00 time ranges
             if len(combined_df) > 0:
                 combined_df = self.filter_dataframe(combined_df)
 
@@ -319,12 +329,25 @@ class StoParserWorker(QThread):
 
 
 class BatchOutputsWorker(QThread):
-    """Background worker for batch output generation without UI freezing."""
+    """Background worker that exports binaries, reports, residual plot, and HTML table in sequence."""
+
     log = pyqtSignal(str)
-    finished = pyqtSignal(dict)  # Returns generated metadata like dest_dis/dest_dat
+    finished = pyqtSignal(dict)
     error = pyqtSignal(str)
 
-    def __init__(self, nrt_df, nrt_files, erp_file, sto_file, out_dir, base_dis=None, base_dat=None, parent=None):
+    def __init__(
+        self,
+        nrt_df: pd.DataFrame,
+        nrt_files: list[str],
+        erp_file: str | Path | None,
+        sto_file: str | Path | None,
+        out_dir: str | Path,
+        base_dis: str | Path | None = None,
+        base_dat: str | Path | None = None,
+        create_new: bool = False,
+        parent=None,
+    ):
+        """Store correlation inputs, output directory, base files, and new-file mode flag."""
         super().__init__(parent)
         self.nrt_df = nrt_df
         self.nrt_files = nrt_files
@@ -333,84 +356,97 @@ class BatchOutputsWorker(QThread):
         self.out_dir = out_dir
         self.base_dis = base_dis
         self.base_dat = base_dat
+        self.create_new = create_new
+
+    def _export_binary(
+        self, src_file: str | Path | None, ext: str, converter_fn, filetitle: str
+    ) -> Path | None:
+        """Append to an existing base binary or create a new binary file in out_dir."""
+        out_path = Path(self.out_dir)
+        if self.create_new:
+            dest_file = out_path / f"{filetitle}{ext}"
+            converter_fn(self.nrt_df, inputdir=None, outputdir=str(dest_file))
+            return dest_file
+
+        if not src_file:
+            return None
+
+        dest_file = (out_path / get_incremented_clkhst_name(src_file)).with_suffix(ext)
+        shutil.copy(src_file, dest_file)
+        converter_fn(self.nrt_df, inputdir=str(src_file), outputdir=str(dest_file))
+
+        src_path = Path(src_file)
+        if ".sftp_cache" in src_path.parts:
+            src_path.unlink(missing_ok=True)
+        return dest_file
 
     def run(self):
-        results = {'dest_dis': None, 'dest_dat': None}
+        """Execute batch output steps and emit a dictionary of generated binary paths."""
+        results = {"dest_dis": None, "dest_dat": None}
         out_path = Path(self.out_dir)
 
         try:
-            # 1. Export Binaries (.dis / .dat)
-            if self.base_dis:
-                self.log.emit("[Batch] Converting .DIS binary database.")
-                dest_dis = (out_path / get_incremented_clkhst_name(self.base_dis)).with_suffix('.dis')
-                shutil.copy(self.base_dis, dest_dis)
-                convert_dis_file(self.nrt_df, inputdir=str(self.base_dis), outputdir=str(dest_dis))
-                results['dest_dis'] = dest_dis
-                if ".sftp_cache" in Path(self.base_dis).parts:
-                    Path(self.base_dis).unlink(missing_ok=True)
-                self.log.emit(f"[Batch] .DIS exported: {dest_dis.name}\n")
+            filetitle = get_correlation_report_title(self.nrt_df)
 
-            if self.base_dat:
-                self.log.emit("[Batch] Converting .DAT binary database.")
-                dest_dat = (out_path / get_incremented_clkhst_name(self.base_dat)).with_suffix('.dat')
-                shutil.copy(self.base_dat, dest_dat)
-                convert_dat_file(self.nrt_df, inputdir=str(self.base_dat), outputdir=str(dest_dat))
-                results['dest_dat'] = dest_dat
-                if ".sftp_cache" in Path(self.base_dat).parts:
-                    Path(self.base_dat).unlink(missing_ok=True)
-                self.log.emit(f"[Batch] .DAT exported: {dest_dat.name}\n")
+            binary_specs = [
+                (self.base_dis, "dest_dis", ".dis", convert_dis_file),
+                (self.base_dat, "dest_dat", ".dat", convert_dat_file),
+            ]
+            for src_file, key, ext, converter_fn in binary_specs:
+                if self.create_new or src_file:
+                    self.log.emit(f"[Batch] Converting {ext.upper()} binary database.")
+                    dest_file = self._export_binary(src_file, ext, converter_fn, filetitle)
+                    results[key] = dest_file
+                    if dest_file:
+                        self.log.emit(f"[Batch] {ext.upper()} exported: {dest_file.name}\n")
 
-            # 2. Trending Report (.xlsx)
             self.log.emit("[Batch] Generating Trending Report (.xlsx).")
-            trend_dir = DEV_DIR
-            trend_file = trend_dir / "Clock Rate Trending (Test).xlsx"
-            generate_trending_report(self.nrt_df, trend_file)
+            generate_trending_report(self.nrt_df, DEV_DIR / "Clock Rate Trending (Test).xlsx")
             self.log.emit("[Batch] Trending Report generated.\n")
 
-            # 3. Correlation Report (.txt)
             self.log.emit("[Batch] Generating Correlation Report (.txt).")
-            filetitle = get_correlation_report_title(self.nrt_df)
             corr_file = out_path / f"{filetitle}.txt"
             generate_correlation_report(
                 self.nrt_df, self.nrt_files, self.erp_file, self.sto_file, corr_file.parent
             )
             self.log.emit(f"[Batch] Correlation Report generated: {corr_file.name}\n")
 
-            # 4. Residual Plot (.png)
             self.log.emit("[Batch] Rendering Residual Plot (.png).")
             plot_file = out_path / f"{filetitle}_residuals.png"
             generate_residual_plot(self.nrt_df, plot_file)
             self.log.emit(f"[Batch] Residual Plot saved: {plot_file.name}\n")
 
-            # 5. Master HTML Record Table
             self.log.emit("[Batch] Updating Master HTML Record Table.")
             now = datetime.now(timezone.utc)
-            html_dir = DEV_DIR
-            html_file = html_dir / f"Clock_Correlation{now.strftime('%Y')}.htm"
+            html_file = DEV_DIR / f"Clock_Correlation{now.strftime('%Y')}.htm"
             update_html_table(self.nrt_df, html_file)
             self.log.emit("[Batch] Master HTML Table updated.\n")
 
             self.finished.emit(results)
-
         except Exception as e:
             self.error.emit(f"{e}\n{traceback.format_exc()}")
 
 
 class ExportCSVWorker(QThread):
+    """Background worker that writes a DataFrame to CSV in chunks while reporting progress."""
+
     progress = pyqtSignal(int)
     finished = pyqtSignal(str)
     error = pyqtSignal(str)
 
-    def __init__(self, df, file_path, parent=None):
+    def __init__(self, df: pd.DataFrame, file_path: str | Path, parent=None):
+        """Store the DataFrame to export and target CSV file path."""
         super().__init__(parent)
         self.df = df
-        self.file_path = file_path
+        self.file_path = str(file_path)
         self._is_canceled = False
 
     def cancel(self):
+        """Request cancellation of the CSV export."""
         self._is_canceled = True
 
     def run(self):
+        """Write the DataFrame to CSV in ~100 row chunks, emitting progress percentages."""
         try:
             total_rows = len(self.df)
             if total_rows == 0:
@@ -419,7 +455,6 @@ class ExportCSVWorker(QThread):
                 self.finished.emit(self.file_path)
                 return
 
-            # Divide dataframe into ~100 chunks for smooth progress updates
             chunk_size = max(1, total_rows // 100)
 
             for i in range(0, total_rows, chunk_size):
@@ -428,45 +463,52 @@ class ExportCSVWorker(QThread):
                     return
 
                 chunk = self.df.iloc[i : i + chunk_size]
-
-                # Write header only on the first chunk; append the rest
-                mode = 'w' if i == 0 else 'a'
-                header = True if i == 0 else False
-
-                chunk.to_csv(self.file_path, mode=mode, header=header, index=False)
-
-                # Calculate and emit completion percentage
+                is_first = i == 0
+                chunk.to_csv(
+                    self.file_path,
+                    mode="w" if is_first else "a",
+                    header=is_first,
+                    index=False,
+                )
                 pct = int(((i + len(chunk)) / total_rows) * 100)
                 self.progress.emit(pct)
 
             self.finished.emit(self.file_path)
-
         except Exception as e:
             self.error.emit(f"{e}\n{traceback.format_exc()}")
 
 
 class MaudeQueryWorker(QThread):
-    """Background thread to handle synchronous urllib requests without freezing the GUI."""
+    """Background worker that fetches MAUDE telemetry over HTTP without blocking the UI."""
+
     status = pyqtSignal(str)
-    finished = pyqtSignal(object)  # Emits a SINGLE merged pd.DataFrame (STO Compatible)
+    finished = pyqtSignal(object)
     error = pyqtSignal(str)
 
-    def __init__(self, start_dt, end_dt, parent=None):
+    def __init__(self, start_dt: datetime, end_dt: datetime, parent=None):
+        """Initialize the MAUDE query window and target MSIDs."""
         super().__init__(parent)
         self.start_dt = start_dt
         self.end_dt = end_dt
-        self.msids = ["CCSDSVCD", "SFDU_BYTE043X", "SFDU_BYTE045X",
-                      "SFDU_BYTE049X", "SDFU_BYTE087X", "CIUMBITR","SFDU_BYTE067"]
+        self.msids = [
+            "CCSDSVCD",
+            "SFDU_BYTE043X",
+            "SFDU_BYTE045X",
+            "SFDU_BYTE049X",
+            "SDFU_BYTE087X",
+            "CIUMBITR",
+            "SFDU_BYTE067",
+        ]
         self._is_canceled = False
 
     def cancel(self):
+        """Request cancellation of the MAUDE query."""
         self._is_canceled = True
 
     def run(self):
+        """Fetch MAUDE telemetry for the configured MSIDs and emit the merged DataFrame."""
         try:
             self.status.emit(f"Initiating MAUDE fetch for {len(self.msids)} MSIDs...")
-
-            # Execute the synchronous urllib fetch loop which now returns the unified DataFrame
             merged_df = get_data(self.start_dt, self.end_dt, self.msids)
 
             if self._is_canceled:
@@ -475,27 +517,30 @@ class MaudeQueryWorker(QThread):
 
             self.status.emit("MAUDE Data successfully retrieved.")
             self.finished.emit(merged_df)
-
         except Exception as e:
             self.error.emit(f"Failed to fetch MAUDE data:\n{e}\n{traceback.format_exc()}")
 
 
 class ResidualPlotWorker(QThread):
-    """Background thread to generate residual plots without freezing the GUI."""
+    """Background worker that renders the clock correlation residual plot."""
+
     status = pyqtSignal(str)
-    finished = pyqtSignal(str)  # Emits the output file path
+    finished = pyqtSignal(str)
     error = pyqtSignal(str)
 
-    def __init__(self, nrt_df, out_dir, parent=None):
+    def __init__(self, nrt_df: pd.DataFrame, out_dir: str | Path, parent=None):
+        """Store correlation DataFrame and output directory for residual plot generation."""
         super().__init__(parent)
         self.nrt_df = nrt_df
         self.out_dir = out_dir
         self._is_canceled = False
 
     def cancel(self):
+        """Request cancellation of residual plot generation."""
         self._is_canceled = True
 
     def run(self):
+        """Render the residual plot to out_dir and emit the saved file path."""
         try:
             if self._is_canceled:
                 self.error.emit("Residual plot generation canceled by user.")
@@ -512,12 +557,12 @@ class ResidualPlotWorker(QThread):
 
             self.status.emit("Residual plot generated successfully.")
             self.finished.emit(str(plot_file))
-
         except Exception as e:
             self.error.emit(f"Failed to generate residual plot:\n{e}\n{traceback.format_exc()}")
 
+
 class TrendingPlotWorker(QThread):
-    """Background thread to generate trending plots without freezing the GUI."""
+    """Background worker that generates mission/year and optional biannual trending plots."""
 
     status = pyqtSignal(str)
     finished = pyqtSignal(str)
@@ -531,6 +576,7 @@ class TrendingPlotWorker(QThread):
         out_dir: str = "",
         parent=None,
     ):
+        """Store biannual date bounds, browser display preference, and output directory."""
         super().__init__(parent)
         self.biannual_start = biannual_start
         self.biannual_end = biannual_end
@@ -539,16 +585,20 @@ class TrendingPlotWorker(QThread):
         self._is_canceled = False
 
     def cancel(self):
+        """Request cancellation of trending plot generation."""
         self._is_canceled = True
 
     def run(self):
+        """Generate trending plots in the background and emit the output directory path."""
         try:
             if self._is_canceled:
                 self.error.emit("Trending plot generation canceled by user.")
                 return
 
             self.status.emit("Generating clock trending plots...")
-            generate_clock_trending_plots(self.biannual_start, self.biannual_end, self.open_in_browser)
+            generate_clock_trending_plots(
+                self.biannual_start, self.biannual_end, self.open_in_browser
+            )
 
             if self._is_canceled:
                 self.error.emit("Trending plot generation canceled by user.")
@@ -556,6 +606,5 @@ class TrendingPlotWorker(QThread):
 
             self.status.emit("Trending plots generated successfully.")
             self.finished.emit(self.out_dir)
-
         except Exception as e:
             self.error.emit(f"Failed to generate trending plots:\n{e}\n{traceback.format_exc()}")
