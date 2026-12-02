@@ -176,7 +176,9 @@ class PipelineWorker(QThread):
                 nrt_dataframes.append(self.telemetry_df)
 
             for path in self.nrt_files:
-                nrt_dataframes.append(parse_nrt_file(path))
+                p = Path(path)
+                if p.is_file() and p.suffix.lower() == ".nrt":
+                    nrt_dataframes.append(parse_nrt_file(path))
 
             if not nrt_dataframes:
                 raise ValueError("No telemetry data was provided to process.")

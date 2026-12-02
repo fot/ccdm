@@ -566,8 +566,6 @@ class ClockDriftApp(QMainWindow):
                     self.nrt_files.append(fpath)
 
         summary_str = "\n".join(display_strs)
-        if summary_str not in self.nrt_files:
-            self.nrt_files.append(summary_str)
         self.list_nrt_files.addItem(summary_str)
         print(f"[UI] {num_extracts} {source_label} support(s) queued for processing.")
         self.check_ready_state()
