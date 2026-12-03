@@ -1118,10 +1118,15 @@ class ClockDriftApp(QMainWindow):
         if results.get("dest_dat"):
             self.dest_dat = results["dest_dat"]
 
-        print("[UI] Batch file generation completed successfully.")
         self.check_output_ready_state()
         self.draft_email()
         self.maude_ref_update()
+        print("[UI] Batch file generation completed successfully.")
+        QMessageBox.information(
+            self,
+            "Batch Generation Complete",
+            "Batch files were generated successfully.",
+        )
 
     def on_batch_error(self, err_msg):
         """Report batch generation errors and refresh output state."""

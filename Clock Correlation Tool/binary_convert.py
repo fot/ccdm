@@ -13,50 +13,41 @@ CONSTANTS = get_constants()
 JD_1985 = CONSTANTS["JD_1985"]
 NOMINAL_RATE = CONSTANTS["NOMINAL_RATE"]
 
-DEFAULT_DIS_HEADER_PREFIX = "CLKHST"
-DEFAULT_DIS_COL_3 = "169"
-DEFAULT_DIS_COL_5 = "0"
-DEFAULT_DIS_COL_6 = "0"
+DIS_HEADER_SIZE = 44
+DIS_RECORD_SIZE = 175
 
 
 def _build_dis_header(
     new_record_count: int,
-    header_size: int,
-    record_size: int,
+    header_size: int = DIS_HEADER_SIZE,
+    record_size: int = DIS_RECORD_SIZE,
     inputdir=None,
 ) -> bytes:
-    """Read header tokens from inputdir if provided, otherwise build a default header."""
-    new_data_byte_size = header_size + (new_record_count * record_size)
+    """Build the 44-byte ASCII .dis header from inputdir or known-good defaults."""
+    col0, col2, col4, col5, col6 = "0", "1", "132", "13510", "169"
+    new_end_offset = 38 + (new_record_count * record_size)
 
     if inputdir is not None and Path(inputdir).exists():
         with open(inputdir, "rb") as orig_file:
             orig_header_text = orig_file.read(header_size).decode("ascii", errors="ignore")
             orig_values = orig_header_text.split()
-        if len(orig_values) >= 6:
-            col0, col2, col4, col5 = (
+        if len(orig_values) >= 7:
+            col0, col2, col4, col5, col6 = (
                 orig_values[0],
                 orig_values[2],
                 orig_values[4],
                 orig_values[5],
+                orig_values[6],
             )
-        else:
-            col0, col2, col4, col5 = (
-                DEFAULT_DIS_HEADER_PREFIX,
-                DEFAULT_DIS_COL_3,
-                DEFAULT_DIS_COL_5,
-                DEFAULT_DIS_COL_6,
-            )
-    else:
-        col0, col2, col4, col5 = (
-            DEFAULT_DIS_HEADER_PREFIX,
-            DEFAULT_DIS_COL_3,
-            DEFAULT_DIS_COL_5,
-            DEFAULT_DIS_COL_6,
-        )
 
     header_str = (
-        f"{col0:<8}{new_record_count:<5}{col2:<6}"
-        f"{new_data_byte_size:<8}{col4:<6}{col5:<5}"
+        f"{col0:<8}"
+        f"{new_record_count:<5}"
+        f"{col2:<6}"
+        f"{new_end_offset:<8}"
+        f"{col4:<6}"
+        f"{col5:<8}"
+        f"{col6:<3}"
     )
     return header_str.ljust(header_size)[:header_size].encode("ascii")
 
@@ -89,9 +80,7 @@ def format_for_binary_export(nrt_df: pd.DataFrame) -> pd.DataFrame:
     # Default to ref_gmt (pass epoch in seconds from 1985) if threshold is already exceeded
     errtime_array = [float(ref_gmt), float(ref_gmt), float(ref_gmt)]
 
-    sigma_meas = (
-        np.sqrt(resid_var) if (not np.isnan(resid_var) and resid_var > 0) else 0.0
-    )
+    sigma_meas = np.sqrt(resid_var) if (not np.isnan(resid_var) and resid_var > 0) else 0.0
     n = len(nrt_df)
 
     vcdu_start = nrt_df["vcdu"].iloc[0]
@@ -105,12 +94,7 @@ def format_for_binary_export(nrt_df: pd.DataFrame) -> pd.DataFrame:
 
             def objective(t):
                 ratio = t / d
-                expected_var = (coeff_multiplier**2) * (
-                    2.25
-                    + 3.0 * (ratio**2)
-                    + 11.25 * (ratio**4)
-                    - 7.5 * (ratio**2)
-                )
+                expected_var = (coeff_multiplier**2) * (2.25 + 3.0*(ratio**2) + 11.25*(ratio**4) - 7.5*(ratio**2))
                 return expected_var - (target_error**2)
 
             # If uncertainty at reference epoch t=0 already meets/exceeds target,
@@ -129,25 +113,23 @@ def format_for_binary_export(nrt_df: pd.DataFrame) -> pd.DataFrame:
             except Exception:
                 errtime_array[i] = float(ref_gmt)
 
-    op19_records.append(
-        {
-            "odb_clock_adj_data_l": float(adj_data_l),
-            "odb_clock_adj_data_f": float(adj_data_f),
-            "odb_clock_ref_cnts": float(vcdu_start),
-            "odb_clock_ref_gmt": float(ref_gmt),
-            "odb_clock_std_dev": std_dev_array,
-            "odb_clock_rate": float(c2),
-            "odb_clock_drift": float(c3 * 2.0),
-            "odb_clock_der_drift": float(c4 * 6.0),
-            "odb_clock_errtime": tuple(errtime_array),
-            "odb_clock_variance": float(resid_var),
-            "odb_clock_majfm_cnt": 0,
-            "odb_clock_majfm_utc": 0.0,
-            "odb_clock_key": -round(adj_data_l),
-            "odb_clock_key_char": "C**********",
-            "odb_clock_base_ref": "1985:001:00:00:00.000",
-        }
-    )
+    op19_records.append({
+        "odb_clock_adj_data_l": float(adj_data_l),
+        "odb_clock_adj_data_f": float(adj_data_f),
+        "odb_clock_ref_cnts": float(vcdu_start),
+        "odb_clock_ref_gmt": float(ref_gmt),
+        "odb_clock_std_dev": std_dev_array,
+        "odb_clock_rate": float(c2),
+        "odb_clock_drift": float(c3 * 2.0),
+        "odb_clock_der_drift": float(c4 * 6.0),
+        "odb_clock_errtime": tuple(errtime_array),
+        "odb_clock_variance": float(resid_var),
+        "odb_clock_majfm_cnt": 0,
+        "odb_clock_majfm_utc": 0.0,
+        "odb_clock_key": -round(adj_data_l),
+        "odb_clock_key_char": "C**********",
+        "odb_clock_base_ref": "1985:001:00:00:00.000",
+    })
 
     return pd.DataFrame(op19_records[::-1])
 
@@ -259,9 +241,7 @@ def dataframe_to_dis_file(df, init_length, inputdir, outputdir):
     RECORD_SIZE = 175
 
     new_record_count = len(df)
-    header_bytes = _build_dis_header(
-        new_record_count, HEADER_SIZE, RECORD_SIZE, inputdir=inputdir
-    )
+    header_bytes = _build_dis_header(new_record_count, HEADER_SIZE, RECORD_SIZE, inputdir=inputdir)
 
     with open(outputdir, "wb") as outfile:
         outfile.write(header_bytes)

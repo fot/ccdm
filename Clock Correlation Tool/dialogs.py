@@ -400,7 +400,8 @@ class StoContactSelectionDialog(QDialog):
         self.supports = supports
         self.history_file = Path(history_file)
 
-        self.history_dict = {}  # Master dictionary of all known contacts: key=(start, end)
+        self.history_items = []  # Raw historical records read from contact_history.json
+        self.history_dict = {}  # Lookup dictionary of known contacts: key=(start, end)
         self.locked_windows = set()  # Set of keys (start, end) for forced historical selections
         self.selected_windows = []  # Final output payload
         self.is_rerun = False  # Determines if we lock 15 or 8
@@ -409,21 +410,18 @@ class StoContactSelectionDialog(QDialog):
         self.init_ui()
 
     def load_history(self):
-        """Read the JSON contact ledger, strip legacy 'selected' flags, and index by support key."""
+        """Read the JSON contact ledger if present and index entries by support key."""
         if not self.history_file.exists():
             return
 
         try:
             with open(self.history_file, "r") as f:
                 data = json.load(f)
-                for item in data:
-                    # Clean up legacy 'selected' keys if they exist in older files
-                    if "selected" in item:
-                        del item["selected"]
-
-                    # Use exact start/end strings as the unique identifier key
-                    key = (item["support_start"], item["support_end"])
-                    self.history_dict[key] = item
+                if isinstance(data, list):
+                    self.history_items = list(data)
+                    for item in data:
+                        key = (item["support_start"], item["support_end"])
+                        self.history_dict[key] = item
         except Exception as e:
             print(f"[WARNING] Could not read contact history: {e}\n{traceback.format_exc()}")
 
@@ -443,7 +441,7 @@ class StoContactSelectionDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
 
-        # 1. Intersect STO with History to find valid overlaps
+        # 1. Intersect STO with History to find valid overlaps and new supports
         sto_hist_selected_keys = []
         new_valid_keys = []
 
@@ -452,13 +450,12 @@ class StoContactSelectionDialog(QDialog):
 
             if key in self.history_dict:
                 hist_item = self.history_dict[key]
-                # Source of truth: select_start and select_end are not null
                 if hist_item.get("select_start") is not None and hist_item.get("select_end") is not None:
                     sto_hist_selected_keys.append(key)
             elif sup["is_valid"]:
                 new_valid_keys.append(key)
 
-        # 2. Determine limits: If no new valid supports exist, it's a rerun (lock 15). Otherwise lock 8.
+        # 2. If no new valid supports exist, treat as a rerun (lock 15); otherwise lock 8.
         self.is_rerun = len(new_valid_keys) == 0
         lock_target = 15 if self.is_rerun else 8
 
@@ -466,7 +463,7 @@ class StoContactSelectionDialog(QDialog):
         sto_hist_selected_keys.sort()
         self.locked_windows = set(sto_hist_selected_keys[-lock_target:])
 
-        # 4. Populate Table
+        # 4. Populate Table (historical statuses preserved, new supports selectable)
         for row, sup in enumerate(self.supports):
             item_start = QTableWidgetItem(sup["start"].strftime("(%b/%d/%Y) %Y:%j:%H:%M:%S"))
             item_end = QTableWidgetItem(sup["end"].strftime("(%b/%d/%Y) %Y:%j:%H:%M:%S"))
@@ -489,7 +486,6 @@ class StoContactSelectionDialog(QDialog):
                 else "Insufficient Duration"
             )
 
-            # Determine Status and Window Text
             if is_locked:
                 status_str = "Historical (Locked)"
                 window_str = window_range_str
@@ -506,15 +502,14 @@ class StoContactSelectionDialog(QDialog):
             item_win = QTableWidgetItem(window_str)
             item_status = QTableWidgetItem(status_str)
 
-            # Formatting & Interaction Rules
             if is_locked:
-                hist_bg = QBrush(QColor("#2c3e50"))  # dark blue-gray
-                hist_fg = QBrush(QColor("#ecf0f1"))  # light text
+                hist_bg = QBrush(QColor("#2c3e50"))
+                hist_fg = QBrush(QColor("#ecf0f1"))
                 for item in (item_start, item_end, item_dur, item_win, item_status):
                     item.setBackground(hist_bg)
                     item.setForeground(hist_fg)
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsSelectable)
-            elif not is_valid or (is_historical and not is_locked):
+            elif not is_valid or is_historical:
                 gray_brush = QBrush(QColor("gray"))
                 for item in (item_start, item_end, item_dur, item_win, item_status):
                     item.setForeground(gray_brush)
@@ -530,7 +525,6 @@ class StoContactSelectionDialog(QDialog):
         layout.addWidget(self.table)
         self.table.itemSelectionChanged.connect(self.check_selection_limit)
 
-        # Setup Select Button
         self.btn_select = QPushButton("Extract Contacts")
         self.btn_select.setStyleSheet("background-color: #27ae60; color: white; font-weight: bold; padding: 8px;")
         self.btn_select.clicked.connect(self.on_select)
@@ -571,7 +565,7 @@ class StoContactSelectionDialog(QDialog):
             self.btn_select.setStyleSheet("background-color: #27ae60; color: white; font-weight: bold; padding: 8px;")
 
     def on_select(self):
-        """Collect selected extraction windows, persist updated history to JSON, and accept."""
+        """Collect selected extraction windows, append new history entries, and accept."""
         user_selected_rows = {item.row() for item in self.table.selectedItems()}
 
         if not user_selected_rows and not self.locked_windows:
@@ -579,6 +573,7 @@ class StoContactSelectionDialog(QDialog):
             return
 
         self.selected_windows = []
+        new_entries = []
 
         for row, sup in enumerate(self.supports):
             sup_start_doy = sup["start"].strftime("%Y:%j:%H:%M:%S")
@@ -591,33 +586,39 @@ class StoContactSelectionDialog(QDialog):
                 win_start = sup["window_start"]
                 win_end = sup["window_end"]
                 self.selected_windows.append((win_start, win_end))
-                sel_start_str = win_start.strftime("%Y:%j:%H:%M:%S")
-                sel_end_str = win_end.strftime("%Y:%j:%H:%M:%S")
-            else:
-                sel_start_str = None
-                sel_end_str = None
 
-            # Note: "selected" boolean is completely removed per flow requirement.
-            self.history_dict[key] = {
-                "support_start": sup_start_doy,
-                "support_end": sup_end_doy,
-                "select_start": sel_start_str,
-                "select_end": sel_end_str,
-            }
+            # Only build a record for supports not already present in the read-in history
+            if key not in self.history_dict:
+                if is_selected and sup["is_valid"]:
+                    sel_start_str = sup["window_start"].strftime("%Y:%j:%H:%M:%S")
+                    sel_end_str = sup["window_end"].strftime("%Y:%j:%H:%M:%S")
+                else:
+                    sel_start_str = None
+                    sel_end_str = None
 
-        history_list = list(self.history_dict.values())
-        history_list.sort(key=lambda x: x["support_start"])
+                new_entries.append({
+                    "support_start": sup_start_doy,
+                    "support_end": sup_end_doy,
+                    "select_start": sel_start_str,
+                    "select_end": sel_end_str,
+                })
 
-        try:
-            self.history_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.history_file, "w") as f:
-                json.dump(history_list, f, indent=4)
-        except Exception as e:
-            QMessageBox.warning(
-                self,
-                "Save Error",
-                f"Could not save contact history:\n {e}\n{traceback.format_exc()}",
-            )
+        should_write = (not self.history_file.exists()) or bool(new_entries)
+        if should_write:
+            updated_history = list(self.history_items) + new_entries
+            updated_history.sort(key=lambda x: x["support_start"])
+
+            try:
+                self.history_file.parent.mkdir(parents=True, exist_ok=True)
+                with open(self.history_file, "w") as f:
+                    json.dump(updated_history, f, indent=4)
+            except Exception as e:
+                QMessageBox.warning(
+                    self,
+                    "Save Error",
+                    f"Could not save contact history:\n {e}\n{traceback.format_exc()}",
+                )
+                return
 
         self.accept()
 
