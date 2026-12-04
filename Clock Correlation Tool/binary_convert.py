@@ -1,5 +1,6 @@
 from pathlib import Path
 import struct
+import traceback
 
 import numpy as np
 import pandas as pd
@@ -52,7 +53,10 @@ def _build_dis_header(
     return header_str.ljust(header_size)[:header_size].encode("ascii")
 
 
-def format_for_binary_export(nrt_df: pd.DataFrame) -> pd.DataFrame:
+def format_for_binary_export(
+    nrt_df: pd.DataFrame,
+    max_horizon_sec: float = 365.0 * 86400.0,
+) -> pd.DataFrame:
     """Transform processed nrt_df into the OP19 fixed-width binary specification."""
     op19_records = []
 
@@ -71,58 +75,64 @@ def format_for_binary_export(nrt_df: pd.DataFrame) -> pd.DataFrame:
 
     adj_data_l = nrt_df["adjusted_ground_time"].iloc[0]
     adj_data_f = nrt_df["adjusted_ground_time"].iloc[-1]
-    ref_gmt = c1 - NOMINAL_RATE
+    ref_gmt = c1
 
     # --- GLOBAL ERROR GROWTH CALCULATION ---
-    # Target error thresholds: 0.1 ms (0.0001s), 1.0 ms (0.0010s), 10.0 ms (0.0100s)
+    # Target error thresholds: 0.1 ms (0.0001 s), 1.0 ms (0.0010 s), 10.0 ms (0.0100 s)
+    # Index order: (0.1 ms, 1.0 ms, 10.0 ms) in seconds from base reference (1985:001:00:00:00.000)
     thresholds = [0.0001, 0.0010, 0.0100]
 
-    # Default to ref_gmt (pass epoch in seconds from 1985) if threshold is already exceeded
-    errtime_array = [float(ref_gmt), float(ref_gmt), float(ref_gmt)]
+    # Default to ref_gmt if threshold is not crossed within max_horizon_sec or inputs are non-positive/NaN
+    errtime_list = [float(ref_gmt), float(ref_gmt), float(ref_gmt)]
 
-    sigma_meas = np.sqrt(resid_var) if (not np.isnan(resid_var) and resid_var > 0) else 0.0
-    n = len(nrt_df)
+    sigma_rate = float(nrt_df["global_std_dev_rate"].iloc[0])
+    sigma_drift = float(nrt_df["global_std_dev_drift"].iloc[0])
 
-    vcdu_start = nrt_df["vcdu"].iloc[0]
-    vcdu_end = nrt_df["vcdu"].iloc[-1]
-    d = (vcdu_end - vcdu_start) / 2.0
+    has_valid_uncertainty = (
+        not np.isnan(sigma_rate)
+        and not np.isnan(sigma_drift)
+        and (sigma_rate > 0.0 or sigma_drift > 0.0)
+    )
 
-    if n > 0 and d > 0 and sigma_meas > 0:
-        coeff_multiplier = sigma_meas / np.sqrt(n)
+    if has_valid_uncertainty and max_horizon_sec > 0.0:
+        eff_rate = max(0.0, sigma_rate)
+        eff_drift = max(0.0, sigma_drift)
 
         for i, target_error in enumerate(thresholds):
+            if target_error <= 0.0:
+                errtime_list[i] = float(ref_gmt)
+                continue
 
-            def objective(t):
-                ratio = t / d
-                expected_var = (coeff_multiplier**2) * (2.25 + 3.0*(ratio**2) + 11.25*(ratio**4) - 7.5*(ratio**2))
-                return expected_var - (target_error**2)
+            def projected_error_diff(dt_sec: float) -> float:
+                dt = max(0.0, dt_sec)
+                projected_err = eff_rate * dt + 0.5 * eff_drift * (dt ** 2)
+                return projected_err - target_error
 
-            # If uncertainty at reference epoch t=0 already meets/exceeds target,
-            # the threshold is reached immediately at ref_gmt.
-            if objective(0.0) >= 0:
-                errtime_array[i] = float(ref_gmt)
+            if projected_error_diff(0.0) >= 0.0:
+                errtime_list[i] = float(ref_gmt)
+                continue
+
+            if projected_error_diff(max_horizon_sec) < 0.0:
+                errtime_list[i] = float(ref_gmt)
                 continue
 
             try:
-                # Bounded Brent root finder over 0 to 10^8 counts (~300 days of VCDUs)
-                t_counts = brentq(objective, a=0.0, b=1e8)
-
-                # Convert count offset into absolute GMT seconds from 1985
-                errtime_sec = ref_gmt + (t_counts + d) * c2
-                errtime_array[i] = float(f"{errtime_sec:.4f}")
-            except Exception:
-                errtime_array[i] = float(ref_gmt)
+                dt_sec = brentq(projected_error_diff, a=0.0, b=max_horizon_sec)
+                errtime_list[i] = float(f"{ref_gmt + dt_sec:.4f}")
+            except ValueError:
+                errtime_list[i] = float(ref_gmt)
+                print(traceback.print_exc())
 
     op19_records.append({
         "odb_clock_adj_data_l": float(adj_data_l),
         "odb_clock_adj_data_f": float(adj_data_f),
-        "odb_clock_ref_cnts": float(vcdu_start),
+        "odb_clock_ref_cnts": float(nrt_df["vcdu"].iloc[0]),
         "odb_clock_ref_gmt": float(ref_gmt),
         "odb_clock_std_dev": std_dev_array,
         "odb_clock_rate": float(c2),
         "odb_clock_drift": float(c3 * 2.0),
         "odb_clock_der_drift": float(c4 * 6.0),
-        "odb_clock_errtime": tuple(errtime_array),
+        "odb_clock_errtime": tuple(errtime_list),
         "odb_clock_variance": float(resid_var),
         "odb_clock_majfm_cnt": 0,
         "odb_clock_majfm_utc": 0.0,
