@@ -11,9 +11,10 @@ from math_functions import (get_ground_station_position, ephemeris_interpolator,
 # ---------------------------------------------------------
 # CONSTANTS
 # ---------------------------------------------------------
-constants = get_constants()
-C_KM_S = constants['C_KM_S']
-EPOCH_OFFSET_1958_TO_1985 = constants['EPOCH_OFFSET_1958_TO_1985']
+CONSTANTS = get_constants()
+C_KM_S = CONSTANTS['C_KM_S']
+NOMINAL_RATE = CONSTANTS["NOMINAL_RATE"]
+EPOCH_OFFSET_1958_TO_1985 = CONSTANTS['EPOCH_OFFSET_1958_TO_1985']
 
 
 # ---------------------------------------------------------
@@ -139,7 +140,7 @@ def daily_trending(nrt_df, legacy_mode=False):
         pass_sync_delay =     nrt_df.loc[idx, 'sync_delay'].values
 
         # Adjusted Propagation Time and Ground Time
-        nrt_df.loc[idx, 'adjusted_propogation_time'] = (pass_light_time + pass_dsn_delay + pass_internal_delay - pass_sync_delay)
+        nrt_df.loc[idx, 'adjusted_propogation_time'] = (pass_light_time + pass_dsn_delay + pass_internal_delay - pass_sync_delay + NOMINAL_RATE)
         nrt_df.loc[idx, 'adjusted_ground_time'] = (pass_ert_times - nrt_df.loc[idx, 'adjusted_propogation_time'])
 
         # Local ground time (Absolute Spacecraft Time, Y)
